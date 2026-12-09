@@ -3,17 +3,7 @@ package de.danoeh.antennapod.playback.service;
 import android.content.Intent;
 import android.media.audiofx.LoudnessEnhancer;
 import android.os.Bundle;
-import android.os.FileObserver;
-import java.io.File;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.SystemClock;
-import android.net.Uri;
-import de.danoeh.antennapod.event.adskip.AdSkipEvent;
-import de.danoeh.antennapod.event.adskip.AdSkipPlaybackEvent;
-import de.danoeh.antennapod.model.adskip.AdSkipRanges;
-import de.danoeh.antennapod.playback.service.adskip.AdSkipPlayback;
-import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
+import de.danoeh.antennapod.playback.service.adskip.AdSkipPlaybackController;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.webkit.URLUtil;
@@ -21,6 +11,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
 import androidx.core.util.Pair;
+import androidx.media3.common.C;
 import androidx.media3.common.DeviceInfo;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
@@ -33,6 +24,7 @@ import androidx.media3.session.DefaultMediaNotificationProvider;
 import androidx.media3.session.MediaLibraryService;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.SessionCommand;
+import androidx.media3.session.SessionError;
 import androidx.media3.session.SessionResult;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -41,6 +33,8 @@ import de.danoeh.antennapod.event.MessageEvent;
 import de.danoeh.antennapod.event.FeedItemEvent;
 import de.danoeh.antennapod.event.PlayerErrorEvent;
 import de.danoeh.antennapod.event.StreamingConfirmationEvent;
+import de.danoeh.antennapod.event.settings.SkipIntroEndingChangedEvent;
+import de.danoeh.antennapod.event.settings.SpeedPresetChangedEvent;
 import de.danoeh.antennapod.event.settings.VolumeAdaptionChangedEvent;
 import de.danoeh.antennapod.event.PlayerStatusEvent;
 import de.danoeh.antennapod.event.playback.BufferUpdateEvent;
@@ -49,6 +43,7 @@ import de.danoeh.antennapod.event.playback.PlaybackServiceEvent;
 import de.danoeh.antennapod.event.playback.SleepTimerUpdatedEvent;
 import de.danoeh.antennapod.event.playback.SpeedChangedEvent;
 import de.danoeh.antennapod.model.feed.Chapter;
+import de.danoeh.antennapod.model.feed.Feed;
 import de.danoeh.antennapod.model.feed.FeedItem;
 import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.model.feed.FeedPreferences;
@@ -78,6 +73,7 @@ import de.danoeh.antennapod.ui.episodes.PlaybackSpeedUtils;
 import de.danoeh.antennapod.ui.notifications.NotificationUtils;
 import de.danoeh.antennapod.ui.widget.WidgetUpdater;
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Maybe;
 import io.reactivex.rxjava3.core.Observable;
 import io.reactivex.rxjava3.core.Single;
@@ -104,16 +100,9 @@ public class Media3PlaybackService extends MediaLibraryService {
     private Disposable mediaLoaderDisposable;
     private Disposable positionObserverDisposable;
     private Disposable queueLoaderDisposable;
-    private Disposable adSkipLoader;
-    private Disposable adSkipTimer;
-    private AdSkipRanges adSkipRanges;
-    private String adSkipSignature;
-    private FileObserver adSkipFileObserver;
-    private final Handler adSkipHandler = new Handler(Looper.getMainLooper());
-    private long adSkipGeneration;
-    private long adSkipSeekTarget = -1;
-    private long adSkipSeekTime;
-    private boolean adSkipAvailable;
+    private AdSkipPlaybackController adSkipController;
+    private Disposable chapterArtworkDisposable;
+    private int lastChapterArtworkIndex = -1;
     private long lastPositionSaveTime = 0;
     private String playedMediaId = null;
     private int playbackStartPosition = -1;
@@ -135,10 +124,18 @@ public class Media3PlaybackService extends MediaLibraryService {
         setMediaNotificationProvider(notificationProvider);
 
         exoPlayer = ExoPlayerUtils.buildPlayer(this);
+        exoPlayer.setTrackSelectionParameters(exoPlayer.getTrackSelectionParameters().buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build());
         exoPlayer.addListener(new Player.Listener() {
             @Override
             public void onAudioSessionIdChanged(int audioSessionId) {
                 initLoudnessEnhancer(audioSessionId);
+            }
+
+            @Override
+            public void onSurfaceSizeChanged(int width, int height) {
+                exoPlayer.setTrackSelectionParameters(exoPlayer.getTrackSelectionParameters().buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, width == 0 || height == 0).build());
             }
         });
         initLoudnessEnhancer(exoPlayer.getAudioSessionId());
@@ -272,12 +269,14 @@ public class Media3PlaybackService extends MediaLibraryService {
                 super.seekTo(positionMs);
                 EventBus.getDefault().post(
                         new PlaybackPositionEvent((int) positionMs, (int) player.getDuration()));
+                updateChapterArtwork();
             }
         };
         player.addListener(playerListener);
         mediaSession = new MediaLibraryService.MediaLibrarySession.Builder(this, player, sessionCallback)
                 .setSessionActivity(new MainActivityStarter(this).withOpenPlayer().getPendingIntent())
                 .build();
+        adSkipController = new AdSkipPlaybackController(this, player);
         if (isCasting()) {
             keepServiceRunningWhileCasting();
             loadCurrentMediaWhileCasting();
@@ -329,9 +328,9 @@ public class Media3PlaybackService extends MediaLibraryService {
                 @NonNull SessionCommand customCommand,
                 @NonNull Bundle args) {
             if (customCommand.customAction.equals(SESSION_COMMAND_SKIP_AD.customAction)) {
-                boolean skipped = checkAdSkip(true);
+                boolean skipped = adSkipController != null && adSkipController.skipManually();
                 return Futures.immediateFuture(new SessionResult(skipped
-                        ? SessionResult.RESULT_SUCCESS : SessionResult.RESULT_ERROR_INVALID_STATE));
+                        ? SessionResult.RESULT_SUCCESS : SessionError.ERROR_INVALID_STATE));
             } else if (customCommand.customAction.equals(SESSION_COMMAND_PLAYBACK_SPEED.customAction)) {
                 setNextPlaybackSpeed();
                 return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
@@ -384,7 +383,7 @@ public class Media3PlaybackService extends MediaLibraryService {
         public void onPlaybackStateChanged(int playbackState) {
             if (playbackState == Player.STATE_BUFFERING) {
                 EventBus.getDefault().post(BufferUpdateEvent.started());
-                PlaybackService.isRunning = player.getPlayWhenReady(); // Immediately show as playing
+                PlaybackServiceInterface.isPlaying = player.getPlayWhenReady(); // Immediately show as playing
                 updatePlaybackPreferences();
             } else {
                 EventBus.getDefault().post(BufferUpdateEvent.ended());
@@ -409,28 +408,31 @@ public class Media3PlaybackService extends MediaLibraryService {
             }
             checkpointPlayedDuration((int) oldPosition.positionMs);
             playedDurationCountedUntil = (int) newPosition.positionMs;
-            if (adSkipSeekTarget >= 0 && newPosition.positionMs >= adSkipSeekTarget) {
-                adSkipSeekTarget = -1;
+            if (adSkipController != null) {
+                adSkipController.onPositionDiscontinuity(newPosition.positionMs);
             }
-            adSkipHandler.post(() -> checkAdSkip(false));
+            if (!PlaybackServiceInterface.isPlaying) {
+                saveCurrentPosition();
+            }
         }
 
         @Override
         public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
-            PlaybackService.isRunning = !Util.shouldShowPlayButton(player);
+            PlaybackServiceInterface.isPlaying = !Util.shouldShowPlayButton(player);
             updatePlaybackPreferences();
         }
 
         @Override
         public void onIsPlayingChanged(boolean isPlaying) {
-            updateAdSkipTimer();
-            checkAdSkip(false);
-            PlaybackService.isRunning = !Util.shouldShowPlayButton(player);
+            if (adSkipController != null) {
+                adSkipController.onIsPlayingChanged();
+            }
+            PlaybackServiceInterface.isPlaying = !Util.shouldShowPlayButton(player);
             if (isPlaying && player.getCurrentMediaItem() != null) {
                 playedMediaId = player.getCurrentMediaItem().mediaId;
                 saveCurrentPosition();
             }
-            if (PlaybackService.isRunning) {
+            if (PlaybackServiceInterface.isPlaying) {
                 lastPositionSaveTime = System.currentTimeMillis();
                 setupPositionObserver();
             } else {
@@ -442,7 +444,7 @@ public class Media3PlaybackService extends MediaLibraryService {
                 }
             }
             WidgetUpdater.WidgetState widgetState = new WidgetUpdater.WidgetState(currentPlayable,
-                    PlaybackService.isRunning ? PlayerStatus.PLAYING : PlayerStatus.PAUSED,
+                    PlaybackServiceInterface.isPlaying ? PlayerStatus.PLAYING : PlayerStatus.PAUSED,
                     (int) player.getContentPosition(), (int) player.getDuration(),
                     player.getPlaybackParameters().speed);
             Schedulers.io().scheduleDirect(() ->
@@ -450,7 +452,7 @@ public class Media3PlaybackService extends MediaLibraryService {
             updatePlaybackPreferences();
 
             // Auto-enable sleep timer when playback starts
-            if (PlaybackService.isRunning && sleepTimer == null && SleepTimerPreferences.autoEnable()) {
+            if (PlaybackServiceInterface.isPlaying && sleepTimer == null && SleepTimerPreferences.autoEnable()) {
                 int currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
                 if (SleepTimerPreferences.isInTimeRange(
                         SleepTimerPreferences.autoEnableFrom(),
@@ -471,7 +473,13 @@ public class Media3PlaybackService extends MediaLibraryService {
 
         @Override
         public void onMediaItemTransition(@Nullable MediaItem mediaItem, int reason) {
-            clearAdSkip();
+            if (adSkipController != null) {
+                adSkipController.clear();
+            }
+            if (chapterArtworkDisposable != null) {
+                chapterArtworkDisposable.dispose();
+            }
+            lastChapterArtworkIndex = -1;
             if (mediaItem == null) {
                 if (currentPlayable != null
                         && CastPlayerWrapper.hasPlaybackJustFinished(Media3PlaybackService.this)) {
@@ -486,7 +494,7 @@ public class Media3PlaybackService extends MediaLibraryService {
 
         @Override
         public void onPlayerError(@NonNull PlaybackException error) {
-            PlaybackService.isRunning = false;
+            PlaybackServiceInterface.isPlaying = false;
             EventBus.getDefault().post(new PlayerErrorEvent(
                     ExoPlayerUtils.translateErrorReason(error, Media3PlaybackService.this)));
             EventBus.getDefault().post(new PlayerStatusEvent());
@@ -502,9 +510,12 @@ public class Media3PlaybackService extends MediaLibraryService {
     @UnstableApi
     @Override
     public void onDestroy() {
-        PlaybackService.isRunning = false;
+        PlaybackServiceInterface.isPlaying = false;
         cancelPositionObserver();
-        clearAdSkip();
+        if (adSkipController != null) {
+            adSkipController.release();
+            adSkipController = null;
+        }
         if (sleepTimer != null) {
             sleepTimer.stop();
             sleepTimer = null;
@@ -517,6 +528,10 @@ public class Media3PlaybackService extends MediaLibraryService {
         if (queueLoaderDisposable != null) {
             queueLoaderDisposable.dispose();
             queueLoaderDisposable = null;
+        }
+        if (chapterArtworkDisposable != null) {
+            chapterArtworkDisposable.dispose();
+            chapterArtworkDisposable = null;
         }
         saveCurrentPosition();
         if (loudnessEnhancer != null) {
@@ -532,125 +547,6 @@ public class Media3PlaybackService extends MediaLibraryService {
             mediaSession.release();
         }
         super.onDestroy();
-    }
-
-    private void clearAdSkip() {
-        adSkipGeneration++;
-        adSkipRanges = null;
-        adSkipSignature = null;
-        adSkipSeekTarget = -1;
-        if (adSkipLoader != null) {
-            adSkipLoader.dispose();
-            adSkipLoader = null;
-        }
-        if (adSkipTimer != null) {
-            adSkipTimer.dispose();
-            adSkipTimer = null;
-        }
-        if (adSkipFileObserver != null) {
-            adSkipFileObserver.stopWatching();
-            adSkipFileObserver = null;
-        }
-        adSkipAvailable = false;
-        EventBus.getDefault().postSticky(new AdSkipPlaybackEvent(-1, false));
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onAdSkipChanged(AdSkipEvent event) {
-        if (currentPlayable != null && (event.mediaId == -1 || event.mediaId == currentPlayable.getId())) {
-            if (adSkipRanges != null && AdSkipPreferences.isEnabled(this)
-                    && adSkipSignature != null && adSkipSignature.equals(adSkipSignature())) {
-                updateAdSkipTimer();
-                checkAdSkip(false);
-            } else {
-                refreshAdSkip();
-            }
-        }
-    }
-
-    private String adSkipSignature() {
-        if (currentPlayable == null || !currentPlayable.localFileAvailable()
-                || currentPlayable.getLocalFileUrl() == null) {
-            return "";
-        }
-        File file = new File(currentPlayable.getLocalFileUrl());
-        return file.isFile() ? file.getAbsolutePath() + ":" + file.length() + ":" + file.lastModified() : "";
-    }
-
-    private void refreshAdSkip() {
-        clearAdSkip();
-        if (currentPlayable == null || !currentPlayable.localFileAvailable()
-                || !AdSkipPreferences.isEnabled(this)) {
-            return;
-        }
-        long mediaId = currentPlayable.getId();
-        long generation = adSkipGeneration;
-        String path = currentPlayable.getLocalFileUrl();
-        String signature = adSkipSignature();
-        adSkipFileObserver = new FileObserver(path, FileObserver.MODIFY | FileObserver.CLOSE_WRITE
-                | FileObserver.DELETE_SELF | FileObserver.MOVE_SELF) {
-            @Override
-            public void onEvent(int event, @Nullable String changedPath) {
-                adSkipHandler.post(() -> {
-                    if (generation == adSkipGeneration) {
-                        refreshAdSkip();
-                    }
-                });
-            }
-        };
-        adSkipFileObserver.startWatching();
-        adSkipLoader = Single.fromCallable(() -> AdSkipPlayback.load(this, mediaId))
-                .subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread())
-                .subscribe(ranges -> {
-                    if (generation != adSkipGeneration || currentPlayable == null
-                            || currentPlayable.getId() != mediaId || player.getCurrentMediaItem() == null
-                            || !String.valueOf(mediaId).equals(player.getCurrentMediaItem().mediaId)) {
-                        return;
-                    }
-                    adSkipRanges = ranges.orElse(null);
-                    adSkipSignature = signature;
-                    updateAdSkipTimer();
-                    checkAdSkip(false);
-                }, ignored -> clearAdSkip());
-    }
-
-    private void updateAdSkipTimer() {
-        if (adSkipTimer != null) {
-            adSkipTimer.dispose();
-            adSkipTimer = null;
-        }
-        if (player != null && player.isPlaying() && adSkipRanges != null && !adSkipRanges.isEmpty()) {
-            adSkipTimer = Observable.interval(250, TimeUnit.MILLISECONDS)
-                    .observeOn(AndroidSchedulers.mainThread()).subscribe(ignored -> checkAdSkip(false));
-        }
-    }
-
-    @OptIn(markerClass = UnstableApi.class)
-    private boolean checkAdSkip(boolean manual) {
-        MediaItem item = player == null ? null : player.getCurrentMediaItem();
-        boolean local = currentPlayable != null && item != null && item.localConfiguration != null
-                && currentPlayable.localFileAvailable() && !isCasting()
-                && String.valueOf(currentPlayable.getId()).equals(item.mediaId)
-                && Uri.parse(currentPlayable.getLocalFileUrl()).equals(item.localConfiguration.uri);
-        long target = local && adSkipRanges != null && AdSkipPreferences.isEnabled(this)
-                ? adSkipRanges.skipTarget(player.getCurrentPosition()) : -1;
-        boolean available = target >= 0;
-        if (available != adSkipAvailable) {
-            adSkipAvailable = available;
-            EventBus.getDefault().postSticky(new AdSkipPlaybackEvent(
-                    currentPlayable == null ? -1 : currentPlayable.getId(), available));
-        }
-        if (!available || (!manual && (!player.isPlaying() || !AdSkipPreferences.autoSkip(this)))) {
-            return false;
-        }
-        long now = SystemClock.elapsedRealtime();
-        if (target == adSkipSeekTarget && now - adSkipSeekTime < 2000) {
-            return false;
-        }
-        adSkipSeekTarget = target;
-        adSkipSeekTime = now;
-        player.seekTo(target);
-        return true;
     }
 
     private void setupPositionObserver() {
@@ -685,6 +581,7 @@ public class Media3PlaybackService extends MediaLibraryService {
                                     player.seekTo(player.getDuration());
                                 }
                             }
+                            updateChapterArtwork();
                         }, error -> Log.e(TAG, "Position observer error", error));
     }
 
@@ -715,9 +612,7 @@ public class Media3PlaybackService extends MediaLibraryService {
                     if (previousMediaId != PlaybackPreferences.NO_MEDIA_PLAYING && previousMediaId != mediaId) {
                         updateDatabaseAfterPlayback(DBReader.getFeedMedia(previousMediaId), -1, false, false, true);
                     }
-                    FeedMedia media = DBReader.getFeedMedia(mediaId);
-                    ChapterUtils.loadChapters(media, this, false);
-                    return media;
+                    return DBReader.getFeedMedia(mediaId);
                 })
                         .subscribeOn(Schedulers.io())
                         .observeOn(AndroidSchedulers.mainThread())
@@ -730,6 +625,7 @@ public class Media3PlaybackService extends MediaLibraryService {
                                 DBWriter.addQueueItem(this, media.getItem());
                             }
                             switchToPlayable(media);
+                            loadChaptersOfCurrentPlayable();
                         },
                                 error -> Log.e(TAG, "Failed to load current media", error));
 
@@ -739,6 +635,36 @@ public class Media3PlaybackService extends MediaLibraryService {
                     ? player.getCurrentMediaItem().mediaId
                     : "null"), e);
         }
+    }
+
+    private void updateChapterArtwork() {
+        if (currentPlayable == null
+                || player == null
+                || player.getCurrentMediaItem() == null
+                || !String.valueOf(currentPlayable.getId()).equals(player.getCurrentMediaItem().mediaId)
+                || isCasting()) {
+            return;
+        }
+        int chapterIndex = UserPreferences.getUseEpisodeCoverSetting()
+                ? Chapter.getAfterPosition(currentPlayable.getChapters(), (int) player.getCurrentPosition()) : -1;
+        if (chapterIndex == lastChapterArtworkIndex) {
+            return;
+        }
+        lastChapterArtworkIndex = chapterIndex;
+        MediaItem currentItem = player.getCurrentMediaItem();
+        FeedMedia playable = currentPlayable;
+        if (chapterArtworkDisposable != null) {
+            chapterArtworkDisposable.dispose();
+        }
+        chapterArtworkDisposable = Single
+                .fromCallable(() -> MediaItemAdapter.withChapterArtwork(this, currentItem, playable, chapterIndex))
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(updatedItem -> {
+                    if (!isCasting()) {
+                        player.replaceMediaItem(player.getCurrentMediaItemIndex(), updatedItem);
+                    }
+                }, error -> Log.e(TAG, "Failed to update chapter artwork", error));
     }
 
     @OptIn(markerClass = UnstableApi.class)
@@ -755,7 +681,9 @@ public class Media3PlaybackService extends MediaLibraryService {
     @OptIn(markerClass = UnstableApi.class)
     private void switchToPlayable(FeedMedia media) {
         currentPlayable = media;
-        refreshAdSkip();
+        if (adSkipController != null) {
+            adSkipController.setMedia(media);
+        }
         playbackStartPosition = Math.max(currentPlayable.getPosition(), 0);
         playedDurationCountedUntil = playbackStartPosition;
 
@@ -772,9 +700,24 @@ public class Media3PlaybackService extends MediaLibraryService {
         }
         updatePlaybackPreferences();
         WidgetUpdater.WidgetState widgetState = new WidgetUpdater.WidgetState(currentPlayable,
-                PlaybackService.isRunning ? PlayerStatus.PLAYING : PlayerStatus.PAUSED,
+                PlaybackServiceInterface.isPlaying ? PlayerStatus.PLAYING : PlayerStatus.PAUSED,
                 currentPlayable.getPosition(), currentPlayable.getDuration(), speed);
         Schedulers.io().scheduleDirect(() -> WidgetUpdater.updateWidget(this, widgetState));
+    }
+
+    private void loadChaptersOfCurrentPlayable() {
+        if (mediaLoaderDisposable != null) {
+            mediaLoaderDisposable.dispose();
+        }
+        List<Chapter> cachedChapters = ChapterUtils.getCachedChapters(currentPlayable);
+        if (cachedChapters != null) {
+            currentPlayable.setChapters(cachedChapters);
+            return;
+        }
+        FeedMedia media = currentPlayable;
+        mediaLoaderDisposable = Completable.fromAction(() -> ChapterUtils.loadChapters(media, this, false))
+                .subscribeOn(Schedulers.io())
+                .subscribe(() -> { }, error -> Log.e(TAG, "Failed to load chapters", error));
     }
 
     private void updatePlaybackPreferences() {
@@ -783,7 +726,7 @@ public class Media3PlaybackService extends MediaLibraryService {
         if (currentPlayable != null) {
             PlaybackPreferences.writeMediaPlaying(currentPlayable);
         }
-        int status = PlaybackService.isRunning ? PlaybackPreferences.PLAYER_STATUS_PLAYING
+        int status = PlaybackServiceInterface.isPlaying ? PlaybackPreferences.PLAYER_STATUS_PLAYING
                 : PlaybackPreferences.PLAYER_STATUS_PAUSED;
         PlaybackPreferences.setCurrentPlayerStatus(status);
         if (status != statusBefore || (currentPlayable != null && currentPlayable.getId() != mediaBefore)) {
@@ -836,12 +779,15 @@ public class Media3PlaybackService extends MediaLibraryService {
 
         SynchronizationQueue.getInstance().enqueueEpisodePlayed(media, startPosition, ended || almostEnded);
         if (item != null) {
-            if (ended || almostEnded) {
-                DBWriter.markItemsPlayed(FeedItem.PLAYED, true, Collections.singletonList(item));
-            }
             if (ended || almostEnded || (skipped && !UserPreferences.shouldSkipKeepEpisode())) {
+                DBWriter.markItemsPlayed(FeedItem.PLAYED, ended || almostEnded, Collections.singletonList(item));
                 DBWriter.removeQueueItem(this, ended, item);
-                FeedPreferences.AutoDeleteAction action = item.getFeed().getPreferences().getCurrentAutoDelete();
+                // Reload, the feed preferences might have changed since the media was loaded
+                Feed feed = DBReader.getFeed(item.getFeedId(), false, 0, 0);
+                if (feed == null || feed.getPreferences() == null) {
+                    feed = item.getFeed();
+                }
+                FeedPreferences.AutoDeleteAction action = feed.getPreferences().getCurrentAutoDelete();
                 boolean autoDeleteEnabledGlobally = UserPreferences.isAutoDelete()
                         && (!item.getFeed().isLocalFeed() || UserPreferences.isAutoDeleteLocal());
                 boolean shouldAutoDelete = action == FeedPreferences.AutoDeleteAction.ALWAYS
@@ -944,7 +890,7 @@ public class Media3PlaybackService extends MediaLibraryService {
         player.setMediaItem(confirmItem);
         player.setPlayWhenReady(false);
         player.prepare();
-        PlaybackService.isRunning = false;
+        PlaybackServiceInterface.isPlaying = false;
         EventBus.getDefault().post(new StreamingConfirmationEvent());
         EventBus.getDefault().post(new PlayerStatusEvent());
     }
@@ -960,7 +906,10 @@ public class Media3PlaybackService extends MediaLibraryService {
         if (sleepTimer != null && sleepTimer.isActive()) {
             sleepTimer.episodeFinishedPlayback();
             if (!sleepTimer.shouldContinueToNextEpisode()) {
-                updateDatabaseAfterPlayback(media, playbackStartPosition, true, false, false);
+                int startPosition = playbackStartPosition;
+                Completable.fromAction(() -> updateDatabaseAfterPlayback(media, startPosition, true, false, false))
+                        .subscribeOn(Schedulers.io())
+                        .subscribe(() -> { }, error -> Log.e(TAG, Log.getStackTraceString(error)));
                 player.stop();
                 player.clearMediaItems();
                 PlaybackPreferences.writeNoMediaPlaying();
@@ -1016,6 +965,7 @@ public class Media3PlaybackService extends MediaLibraryService {
                             player.setPlayWhenReady(UserPreferences.isFollowQueue());
                             player.setMediaItem(nextMediaItem, SkipUtils.skipIntroIfNecessary(this, nextMedia));
                             player.prepare();
+                            loadChaptersOfCurrentPlayable();
                         },
                         error -> Log.e(TAG, "Failed to load next queue item", error),
                         () -> {
@@ -1102,6 +1052,33 @@ public class Media3PlaybackService extends MediaLibraryService {
             volumeAdaptionFactor = event.getVolumeAdaptionSetting().getAdaptionFactor();
             applyVolumeAdaption(1.0f);
         }
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    @SuppressWarnings("unused")
+    public void skipIntroEndingChanged(SkipIntroEndingChangedEvent event) {
+        if (currentPlayable == null || currentPlayable.getItem() == null || currentPlayable.getItem().getFeed() == null
+                || currentPlayable.getItem().getFeedId() != event.getFeedId()) {
+            return;
+        }
+        currentPlayable.getItem().getFeed().getPreferences().setFeedSkipIntro(event.getSkipIntro());
+        currentPlayable.getItem().getFeed().getPreferences().setFeedSkipEnding(event.getSkipEnding());
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    @SuppressWarnings("unused")
+    @OptIn(markerClass = UnstableApi.class)
+    public void speedPresetChanged(SpeedPresetChangedEvent event) {
+        if (currentPlayable == null || currentPlayable.getItem() == null
+                || currentPlayable.getItem().getFeedId() != event.getFeedId()) {
+            return;
+        }
+        player.setPlaybackSpeed(event.getSpeed() == FeedPreferences.SPEED_USE_GLOBAL
+                ? UserPreferences.getPlaybackSpeed() : event.getSpeed());
+        boolean skipSilence = event.getSkipSilence() == FeedPreferences.SkipSilence.GLOBAL
+                ? UserPreferences.isSkipSilence() : event.getSkipSilence() == FeedPreferences.SkipSilence.AGGRESSIVE;
+        PlaybackPreferences.setCurrentlyPlayingTemporarySkipSilence(skipSilence);
+        exoPlayer.setSkipSilenceEnabled(skipSilence);
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)

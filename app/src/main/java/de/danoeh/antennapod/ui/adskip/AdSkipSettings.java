@@ -31,8 +31,11 @@ public final class AdSkipSettings {
         origin.setOnPreferenceChangeListener((preference, value) -> {
             try {
                 String address = AdSkipPreferences.validateOrigin((String) value);
+                boolean changed = !address.equals(AdSkipPreferences.origin(context));
                 origin.setText(address);
-                AdSkipPreferences.changeGeneration(context);
+                if (changed) {
+                    AdSkipPreferences.changeGeneration(context);
+                }
             } catch (IllegalArgumentException e) {
                 Toast.makeText(context, R.string.ad_skip_invalid_origin, Toast.LENGTH_LONG).show();
             }
@@ -49,10 +52,13 @@ public final class AdSkipSettings {
             editText.setText("");
         });
         token.setOnPreferenceChangeListener((preference, value) -> {
-            Completable.fromAction(() -> AdSkipPreferences.setToken(context.getApplicationContext(), (String) value))
+            Context appContext = context.getApplicationContext();
+            Completable.fromAction(() -> AdSkipPreferences.setToken(appContext, (String) value))
                     .subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread())
-                    .subscribe(() -> Toast.makeText(context, R.string.ad_skip_token_saved, Toast.LENGTH_SHORT).show(),
-                            error -> Toast.makeText(context, R.string.ad_skip_credentials, Toast.LENGTH_LONG).show());
+                    .subscribe(
+                            () -> Toast.makeText(appContext, R.string.ad_skip_token_saved, Toast.LENGTH_SHORT).show(),
+                            error -> Toast.makeText(appContext, R.string.ad_skip_credentials, Toast.LENGTH_LONG)
+                                    .show());
             return false;
         });
         category.addPreference(token);

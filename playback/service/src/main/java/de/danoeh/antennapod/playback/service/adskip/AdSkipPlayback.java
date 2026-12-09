@@ -2,6 +2,7 @@ package de.danoeh.antennapod.playback.service.adskip;
 
 import android.content.Context;
 import android.media.MediaMetadataRetriever;
+import androidx.annotation.Nullable;
 import de.danoeh.antennapod.model.MediaMetadataRetrieverCompat;
 import de.danoeh.antennapod.model.adskip.AdSkipRanges;
 import de.danoeh.antennapod.model.feed.FeedMedia;
@@ -10,38 +11,50 @@ import de.danoeh.antennapod.storage.database.DBReader;
 import de.danoeh.antennapod.storage.database.adskip.AdSkipStore;
 import org.json.JSONObject;
 import java.io.File;
-import java.util.Optional;
 
 public final class AdSkipPlayback {
     private AdSkipPlayback() {
     }
 
-    public static Optional<AdSkipRanges> load(Context context, long mediaId) {
+    @Nullable
+    public static AdSkipRanges load(Context context, long mediaId) {
         try {
             FeedMedia media = DBReader.getFeedMedia(mediaId);
-            if (media == null || AdSkipStore.signature(media).isEmpty()) {
-                return Optional.empty();
+            String signature = AdSkipStore.signature(media);
+            if (media == null || signature.isEmpty()) {
+                return null;
             }
             AdSkipStore store = new AdSkipStore(context);
             JSONObject record = store.read(mediaId);
-            String signature = AdSkipStore.signature(media);
             if (record == null || !record.has("result") || !signature.equals(record.getString("signature"))) {
-                return Optional.empty();
+                return null;
             }
             String hash = AdSkipStore.sha256(new File(media.getLocalFileUrl()));
-            long duration;
-            try (MediaMetadataRetrieverCompat retriever = new MediaMetadataRetrieverCompat()) {
-                retriever.setDataSource(media.getLocalFileUrl());
-                duration = Long.parseLong(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+            long duration = readDurationMs(media);
+            if (duration <= 0) {
+                return null;
             }
             FeedMedia latest = DBReader.getFeedMedia(mediaId);
             if (latest == null || !signature.equals(AdSkipStore.signature(latest))) {
-                return Optional.empty();
+                return null;
             }
-            return Optional.of(AdSkipResultParser.parse(record.getJSONObject("result"),
-                    record.getString("job_id"), hash, duration));
+            return AdSkipResultParser.parse(record.getJSONObject("result"),
+                    record.getString("job_id"), hash, duration);
         } catch (Exception e) {
-            return Optional.empty();
+            return null;
         }
+    }
+
+    private static long readDurationMs(FeedMedia media) {
+        try (MediaMetadataRetrieverCompat retriever = new MediaMetadataRetrieverCompat()) {
+            retriever.setDataSource(media.getLocalFileUrl());
+            String raw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (raw != null && !raw.trim().isEmpty()) {
+                return Long.parseLong(raw.trim());
+            }
+        } catch (Exception expected) {
+            return media.getDuration();
+        }
+        return media.getDuration();
     }
 }

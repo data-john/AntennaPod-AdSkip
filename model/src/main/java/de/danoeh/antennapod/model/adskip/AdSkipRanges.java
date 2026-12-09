@@ -1,7 +1,6 @@
 package de.danoeh.antennapod.model.adskip;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Collections;
 
@@ -21,7 +20,7 @@ public final class AdSkipRanges {
                 throw new IllegalArgumentException("Invalid range");
             }
         }
-        sorted.sort(Comparator.comparingLong(Range::startMs));
+        Collections.sort(sorted, (first, second) -> Long.compare(first.startMs(), second.startMs()));
         List<Range> merged = new ArrayList<>();
         for (Range range : sorted) {
             if (!merged.isEmpty() && range.startMs() <= merged.get(merged.size() - 1).endMs()) {

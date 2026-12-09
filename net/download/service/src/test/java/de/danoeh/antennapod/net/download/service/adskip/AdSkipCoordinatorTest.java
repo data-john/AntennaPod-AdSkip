@@ -12,6 +12,7 @@ import de.danoeh.antennapod.event.adskip.AdSkipEvent;
 import de.danoeh.antennapod.model.feed.FeedItem;
 import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.storage.database.adskip.AdSkipStore;
+import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.json.JSONObject;
@@ -67,6 +68,12 @@ public class AdSkipCoordinatorTest {
             assertTrue(store.read(20).getBoolean("download_suppressed"));
             assertFalse(collector.ids.contains(-1L));
             assertEquals(List.of(20L), collector.ids);
+            JSONObject credRecord = store.create(media, AdSkipPreferences.origin(context), "config");
+            credRecord.put("status", "CREDENTIALS");
+            store.save(credRecord, null);
+            coordinator.onSharedPreferenceChanged(null, AdSkipPreferences.TOKEN_UPDATED);
+            await().atMost(10, TimeUnit.SECONDS).until(() ->
+                    "WAITING".equals(store.read(20).getString("status")));
         } finally {
             EventBus.getDefault().unregister(coordinator);
             EventBus.getDefault().unregister(collector);

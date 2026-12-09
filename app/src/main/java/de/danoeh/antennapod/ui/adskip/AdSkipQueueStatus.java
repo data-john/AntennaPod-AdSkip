@@ -23,13 +23,13 @@ public final class AdSkipQueueStatus {
     public final Kind kind;
     public final String state;
     private final int stage;
-    private final boolean outdated;
+    private final int labelRes;
 
-    private AdSkipQueueStatus(Kind kind, String state, int stage, boolean outdated) {
+    private AdSkipQueueStatus(Kind kind, String state, int stage, int labelRes) {
         this.kind = kind;
         this.state = state;
         this.stage = stage;
-        this.outdated = outdated;
+        this.labelRes = labelRes;
     }
 
     public static Map<Long, AdSkipQueueStatus> load(Context context, List<FeedItem> items) {
@@ -46,7 +46,8 @@ public final class AdSkipQueueStatus {
                     statuses.put(media.getId(), fromRecord(context, media, record));
                 }
             } catch (IOException | JSONException e) {
-                statuses.put(media.getId(), new AdSkipQueueStatus(Kind.FAILED, "INVALID", 0, false));
+                statuses.put(media.getId(),
+                        new AdSkipQueueStatus(Kind.FAILED, "INVALID", 0, R.string.ad_skip_indicator_failed));
             }
         }
         return statuses;
@@ -57,7 +58,7 @@ public final class AdSkipQueueStatus {
     }
 
     public static AdSkipQueueStatus sourceProgress() {
-        return new AdSkipQueueStatus(Kind.IN_PROGRESS, "SOURCE", R.string.ad_skip_stage_source, false);
+        return new AdSkipQueueStatus(Kind.IN_PROGRESS, "SOURCE", R.string.ad_skip_stage_source, 0);
     }
 
     public int iconResource() {
@@ -70,12 +71,14 @@ public final class AdSkipQueueStatus {
     }
 
     public String label(Context context) {
+        if (labelRes != 0) {
+            return context.getString(labelRes);
+        }
         return switch (kind) {
             case QUEUED -> context.getString(R.string.ad_skip_indicator_queued);
             case IN_PROGRESS -> context.getString(R.string.ad_skip_indicator_progress,
                     context.getString(stage));
-            case FAILED -> context.getString(outdated ? R.string.ad_skip_indicator_outdated
-                    : R.string.ad_skip_indicator_failed);
+            case FAILED -> context.getString(R.string.ad_skip_indicator_failed);
             case COMPLETE -> context.getString(R.string.ad_skip_indicator_complete);
         };
     }
@@ -84,25 +87,34 @@ public final class AdSkipQueueStatus {
         String state = record.optString("status", "INVALID");
         String savedSignature = record.optString("signature", "");
         String currentSignature = AdSkipStore.signature(media);
-        if (!record.optString("configuration").equals(AdSkipPreferences.generation(context))
-                || !record.optString("origin").equals(AdSkipPreferences.origin(context))) {
-            return new AdSkipQueueStatus(Kind.FAILED, state, 0, false);
-        }
         boolean completed = "READY".equals(state) || "EMPTY".equals(state) || "DEGRADED".equals(state);
-        if ((!savedSignature.isEmpty() && !savedSignature.equals(currentSignature))
-                || (completed && !savedSignature.equals(currentSignature))) {
-            return new AdSkipQueueStatus(Kind.FAILED, state, 0, true);
+        if (completed) {
+            if (!savedSignature.isEmpty() && savedSignature.equals(currentSignature)) {
+                return new AdSkipQueueStatus(Kind.COMPLETE, state, 0, R.string.ad_skip_indicator_complete);
+            }
+            return new AdSkipQueueStatus(Kind.FAILED, state, 0, R.string.ad_skip_indicator_outdated);
+        }
+        if (!savedSignature.isEmpty() && !savedSignature.equals(currentSignature)) {
+            return new AdSkipQueueStatus(Kind.FAILED, state, 0, R.string.ad_skip_indicator_outdated);
+        }
+        if (!record.optString("origin").equals(AdSkipPreferences.origin(context))) {
+            return new AdSkipQueueStatus(Kind.FAILED, "CONFIGURATION", 0, R.string.ad_skip_indicator_failed);
         }
         return switch (state) {
-            case "WAITING_DOWNLOAD", "WAITING_NETWORK", "WAITING", "QUEUED", "UNAVAILABLE" ->
-                    new AdSkipQueueStatus(Kind.QUEUED, state, 0, false);
-            case "UPLOADING" -> new AdSkipQueueStatus(Kind.IN_PROGRESS, state, R.string.ad_skip_stage_upload, false);
-            case "RUNNING" -> new AdSkipQueueStatus(Kind.IN_PROGRESS, state, stage(record.optString("stage")), false);
-            case "COMPLETED" -> new AdSkipQueueStatus(Kind.IN_PROGRESS, state, R.string.ad_skip_stage_results, false);
+            case "WAITING_DOWNLOAD", "WAITING", "QUEUED" ->
+                    new AdSkipQueueStatus(Kind.QUEUED, state, 0, R.string.ad_skip_indicator_queued);
+            case "WAITING_NETWORK" ->
+                    new AdSkipQueueStatus(Kind.QUEUED, state, 0, R.string.ad_skip_indicator_waiting_network);
+            case "UNAVAILABLE" ->
+                    new AdSkipQueueStatus(Kind.QUEUED, state, 0, R.string.ad_skip_indicator_unavailable);
+            case "CANCELLED" ->
+                    new AdSkipQueueStatus(Kind.QUEUED, state, 0, R.string.ad_skip_indicator_cancelled);
+            case "UPLOADING" -> new AdSkipQueueStatus(Kind.IN_PROGRESS, state, R.string.ad_skip_stage_upload, 0);
+            case "RUNNING" -> new AdSkipQueueStatus(Kind.IN_PROGRESS, state, stage(record.optString("stage")), 0);
+            case "COMPLETED" -> new AdSkipQueueStatus(Kind.IN_PROGRESS, state, R.string.ad_skip_stage_results, 0);
             case "CANCELLING" -> new AdSkipQueueStatus(Kind.IN_PROGRESS, state,
-                    R.string.ad_skip_stage_cancelling, false);
-            case "READY", "EMPTY", "DEGRADED" -> new AdSkipQueueStatus(Kind.COMPLETE, state, 0, false);
-            default -> new AdSkipQueueStatus(Kind.FAILED, state, 0, false);
+                    R.string.ad_skip_stage_cancelling, 0);
+            default -> new AdSkipQueueStatus(Kind.FAILED, state, 0, R.string.ad_skip_indicator_failed);
         };
     }
 

@@ -40,7 +40,6 @@ import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -70,7 +69,7 @@ import de.danoeh.antennapod.ui.common.EmptyViewHandler;
 import de.danoeh.antennapod.ui.episodeslist.EpisodeItemListRecyclerView;
 import de.danoeh.antennapod.ui.common.LiftOnScrollListener;
 import de.danoeh.antennapod.ui.episodeslist.EpisodeItemViewHolder;
-import de.danoeh.antennapod.ui.adskip.AdSkipQueueStatus;
+import de.danoeh.antennapod.ui.adskip.AdSkipQueueViewBinder;
 import io.reactivex.rxjava3.core.Observable;
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
 import io.reactivex.rxjava3.disposables.Disposable;
@@ -100,8 +99,7 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
     private static final String PREF_SHOW_LOCK_WARNING = "show_lock_warning";
 
     private Disposable disposable;
-    private Disposable adSkipStatusDisposable;
-    private int adSkipStatusGeneration;
+    private final AdSkipQueueViewBinder adSkipQueueViewBinder = new AdSkipQueueViewBinder();
     private SwipeActions swipeActions;
     private SharedPreferences prefs;
 
@@ -136,10 +134,7 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         if (disposable != null) {
             disposable.dispose();
         }
-        if (adSkipStatusDisposable != null) {
-            adSkipStatusDisposable.dispose();
-        }
-        adSkipStatusGeneration++;
+        adSkipQueueViewBinder.dispose();
     }
 
     @Override
@@ -237,7 +232,6 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
                 recyclerAdapter.notifyItemChangedCompat(pos);
             }
         }
-        refreshAdSkipStatuses();
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
@@ -288,10 +282,7 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         if (recyclerAdapter != null) {
             recyclerAdapter.endSelectMode();
         }
-        if (adSkipStatusDisposable != null) {
-            adSkipStatusDisposable.dispose();
-        }
-        adSkipStatusGeneration++;
+        adSkipQueueViewBinder.dispose();
         recyclerAdapter = null;
         if (toolbar != null) {
             toolbar.setOnMenuItemClickListener(null);
@@ -590,25 +581,11 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         if (queue == null || recyclerAdapter == null || !isAdded()) {
             return;
         }
-        if (adSkipStatusDisposable != null) {
-            adSkipStatusDisposable.dispose();
-        }
-        int generation = ++adSkipStatusGeneration;
-        List<FeedItem> items = new ArrayList<>(queue);
-        Context context = requireContext().getApplicationContext();
-        adSkipStatusDisposable = Observable.fromCallable(() -> AdSkipQueueStatus.load(context, items))
-                .subscribeOn(Schedulers.io())
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(statuses -> {
-                    if (generation == adSkipStatusGeneration && recyclerAdapter != null && isAdded()) {
-                        recyclerAdapter.setAdSkipStatuses(statuses);
-                    }
-                }, error -> {
-                    Log.e(TAG, Log.getStackTraceString(error));
-                    if (generation == adSkipStatusGeneration && recyclerAdapter != null && isAdded()) {
-                        recyclerAdapter.setAdSkipStatuses(Collections.emptyMap());
-                    }
-                });
+        adSkipQueueViewBinder.load(requireContext(), queue, statuses -> {
+            if (recyclerAdapter != null && isAdded()) {
+                recyclerAdapter.setAdSkipStatuses(statuses);
+            }
+        });
     }
 
     @Override

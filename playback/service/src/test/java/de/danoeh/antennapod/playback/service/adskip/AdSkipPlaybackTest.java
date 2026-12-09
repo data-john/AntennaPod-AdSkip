@@ -17,7 +17,8 @@ import org.robolectric.shadows.ShadowMediaMetadataRetriever;
 import java.io.File;
 import java.nio.file.Files;
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -45,16 +46,16 @@ public class AdSkipPlaybackTest {
         store.save(record, null);
         try (MockedStatic<DBReader> database = Mockito.mockStatic(DBReader.class)) {
             database.when(() -> DBReader.getFeedMedia(71L)).thenReturn(media);
-            assertTrue(AdSkipPlayback.load(context, 71).isPresent());
-            assertEquals(2000, AdSkipPlayback.load(context, 71).get().skipTarget(1500));
-            assertEquals(-1, AdSkipPlayback.load(context, 71).get().skipTarget(2000));
+            assertNotNull(AdSkipPlayback.load(context, 71));
+            assertEquals(2000, AdSkipPlayback.load(context, 71).skipTarget(1500));
+            assertEquals(-1, AdSkipPlayback.load(context, 71).skipTarget(2000));
             long modified = file.lastModified();
             Files.write(file.toPath(), new byte[]{3, 2, 1});
             assertTrue(file.setLastModified(modified));
             assertEquals(record.getString("signature"), AdSkipStore.signature(media));
-            assertFalse(AdSkipPlayback.load(context, 71).isPresent());
+            assertNull(AdSkipPlayback.load(context, 71));
             assertTrue(file.delete());
-            assertFalse(AdSkipPlayback.load(context, 71).isPresent());
+            assertNull(AdSkipPlayback.load(context, 71));
         } finally {
             store.delete(71);
             file.delete();

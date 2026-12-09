@@ -381,7 +381,6 @@
     <string name="playback_error_generic">The media file could not be played.\n\n- Try deleting and re-downloading the episode.\n- Check your network connection, and make sure no VPN or login page is blocking access.\n- Try long-pressing and sharing the \"Media address\" to your web browser to see if it can be played there. If not, contact the podcast creators.</string>
     <string name="no_media_playing_label">No media playing</string>
     <string name="position_default_label" translatable="false">00:00:00</string>
-    <string name="unknown_media_key">AntennaPod - Unknown media key: %1$d</string>
     <string name="error_file_not_found">File not found</string>
     <string name="no_media_label">Item does not contain a media file</string>
     <string name="no_following_in_queue">This was the last episode in the queue</string>
@@ -414,6 +413,8 @@
     <string name="feed_title">Podcast title</string>
     <string name="random">Random</string>
     <string name="smart_shuffle">Smart shuffle</string>
+    <string name="sort_ascending_description">%1$s, ascending</string>
+    <string name="sort_descending_description">%1$s, descending</string>
     <string name="size">Size</string>
     <string name="clear_queue_confirmation_msg">Please confirm that you want to remove ALL episodes from the queue.</string>
     <string name="queue_time_left_label">%1$s • %2$s left</string>
@@ -538,8 +539,8 @@
     <string name="pref_automatic_download_on_battery_sum">Allow automatic download when the battery is not charging</string>
     <string name="pref_episode_cache_title">Episode limit</string>
     <string name="pref_episode_cache_summary">Automatic download is stopped if this number is reached</string>
-    <string name="pref_episode_cover_title">Use episode cover</string>
-    <string name="pref_episode_cover_summary">Use the episode specific cover in lists whenever available. If unchecked, the app will always use the podcast cover image.</string>
+    <string name="pref_episode_cover_title">Use episode &amp; chapter covers</string>
+    <string name="pref_episode_cover_summary">Show the episode and chapter specific covers in lists, Android system and Android Auto. If disabled, the podcast cover is used.</string>
     <string name="pref_show_remain_time_title">Show remaining time</string>
     <string name="pref_show_remain_time_summary">Display remaining time of episodes when checked. If unchecked, display total duration of episodes.</string>
     <string name="pref_theme_title_automatic">Automatic</string>
@@ -566,8 +567,6 @@
     <string name="pref_fast_forward_sum">Customize the number of seconds to jump forward when the fast-forward button is clicked</string>
     <string name="pref_rewind">Rewind skip time</string>
     <string name="pref_rewind_sum">Customize the number of seconds to jump backwards when the rewind button is clicked</string>
-    <string name="pref_expandNotify_title">High notification priority</string>
-    <string name="pref_expandNotify_sum">This usually expands the notification to show playback buttons.</string>
     <string name="pref_persistNotify_title">Persistent playback controls</string>
     <string name="pref_persistNotify_sum">Keep notification and lockscreen controls when playback is paused</string>
     <string name="pref_compact_notification_buttons_dialog_error_exact">You must select exactly two items</string>
@@ -741,7 +740,6 @@
     <string name="auto_enable_label">Automatically activate the sleep timer when pressing play</string>
     <string name="auto_enable_label_with_times">Automatically activate the sleep timer when pressing play between %1$s and %2$s</string>
     <string name="auto_enable_change_times">Change time range</string>
-    <string name="sleep_timer_enabled_label">Sleep timer enabled</string>
 
     <!-- Synchronisation -->
     <string name="synchronization_choose_title">Choose synchronization provider</string>
@@ -907,9 +905,9 @@
     <!-- Local feeds -->
     <string name="add_local_folder">Add local folder</string>
     <string name="local_folder">Local folder</string>
-    <string name="reconnect_local_folder">Re-connect local folder</string>
-    <string name="reconnect_local_folder_summary">Risky: only re-connect to the exact same folder. Otherwise, you will lose all your playback state.</string>
-    <string name="reconnect_local_folder_warning">In case of permission denials, you can use this to re-connect to the exact same folder. Do not select another folder.</string>
+    <string name="reconnect_local_folder">Reconnect local folder</string>
+    <string name="reconnect_local_folder_summary">Risky: only reconnect to the exact same folder. Otherwise, you will lose all your playback state.</string>
+    <string name="reconnect_local_folder_warning">In case of permission denials, you can use this to reconnect to the exact same folder. Do not select another folder.</string>
     <string name="local_feed_description">This virtual podcast was created by adding a folder to AntennaPod.</string>
     <string name="unable_to_start_system_file_manager">Unable to start system file manager</string>
 
@@ -941,7 +939,7 @@
     <!-- Audio controls -->
     <string name="audio_controls">Audio controls</string>
     <string name="playback_speed">Playback speed</string>
-    <string name="player_switch_to_audio_only">Switch to audio only</string>
+    <string name="open_video_full_screen">Open video in full screen</string>
 
     <!-- proxy settings -->
     <string name="proxy_type_label">Type</string>
@@ -962,8 +960,6 @@
     <!-- Notification channels -->
     <string name="notification_group_errors">Errors</string>
     <string name="notification_group_news">News</string>
-    <string name="notification_channel_user_action">Action required</string>
-    <string name="notification_channel_user_action_description">Shown if your action is required, for example if you need to enter a password.</string>
     <string name="notification_channel_downloading">Downloading episodes</string>
     <string name="notification_channel_downloading_description">Shown while currently downloading episodes.</string>
     <string name="notification_channel_refreshing">Refreshing podcasts</string>
@@ -994,11 +990,11 @@
     <string name="add_shortcut">Add shortcut</string>
 
     <!-- Parental Control -->
-    <string name="pref_parental_control_set_password">Set Password</string>
+    <string name="pref_parental_control_set_password">Set password</string>
     <string name="pref_parental_control_confirm_password">Confirm password</string>
     <string name="pref_parental_control_passwords_dont_match">Passwords don\'t match</string>
     <string name="pref_parental_control_password_empty">Password cannot be empty</string>
-    <string name="pref_parental_control_title">Parental Controls</string>
+    <string name="pref_parental_control_title">Parental controls</string>
     <string name="pref_parental_control_sum">Restrict features with a password</string>
     <string name="pref_parental_control_enabled_title">Enable</string>
     <string name="pref_parental_control_require_subscribe_title">Restrict subscribing</string>
@@ -1065,6 +1061,9 @@
     <string name="wearos_play_on_phone" tools:ignore="UnusedResources">Play on phone</string>
     <string name="wearos_browse_phone" tools:ignore="UnusedResources">Browse phone</string>
     <string name="wearos_open_on_phone" tools:ignore="UnusedResources">Open on phone</string>
+    <string name="wearos_download_to_watch" tools:ignore="UnusedResources">Download to watch</string>
+    <string name="wearos_delete_from_watch" tools:ignore="UnusedResources">Delete from watch</string>
+    <string name="wearos_on_watch" tools:ignore="UnusedResources">On watch</string>
     <string name="ad_skip_title">Ad skipping</string>
     <string name="ad_skip_enabled">Enable ad analysis</string>
     <string name="ad_skip_enabled_summary">Upload downloaded queued audio to your configured AudioAdDetect service. Listening remains available while analysis is pending.</string>
@@ -1080,6 +1079,9 @@
     <string name="ad_skip_show_queue_status">Show analysis status in queue</string>
     <string name="ad_skip_show_queue_status_summary">Show a status icon and current analysis stage beside queued episodes.</string>
     <string name="ad_skip_indicator_queued">Ad analysis queued</string>
+    <string name="ad_skip_indicator_waiting_network">Ad analysis · Waiting for network</string>
+    <string name="ad_skip_indicator_unavailable">Ad analysis · Service unreachable</string>
+    <string name="ad_skip_indicator_cancelled">Ad analysis cancelled</string>
     <string name="ad_skip_indicator_progress">Ad analysis · %1$s</string>
     <string name="ad_skip_indicator_failed">Ad analysis failed</string>
     <string name="ad_skip_indicator_complete">Ad analysis complete</string>
@@ -1108,13 +1110,12 @@
     <string name="ad_skip_detail_token_missing">Token: not saved — enter it in playback settings</string>
     <string name="ad_skip_detail_work_state">Background work: %1$s</string>
     <string name="ad_skip_detail_media_changed">The audio file changed while being checked. Waiting for a stable download.</string>
-    <string name="ad_skip_detail_prioritized">Retry queued this episode ahead of other analyses.</string>
     <string name="ad_skip_detail_disabled">Analysis is disabled. Enable it in playback settings before retrying.</string>
-    <string name="ad_skip_detail_not_queued">This episode is no longer in the queue. Add it to the queue, then retry.</string>
-    <string name="ad_skip_detail_audio_missing">The episode audio is not downloaded yet. Download it, then retry.</string>
-    <string name="ad_skip_detail_unsupported_media">This episode is not an audio file and cannot be analyzed.</string>
     <string name="ad_skip_detail_network_ok">Network: allowed</string>
     <string name="ad_skip_detail_network_blocked">Network: blocked — check mobile data settings</string>
+    <string name="ad_skip_detail_last_error">Last error: %1$s</string>
+    <string name="ad_skip_detail_next_retry">Next automatic attempt in %1$s</string>
+    <string name="ad_skip_detail_ranges">Detected ad sections: %1$d</string>
     <string name="ad_skip_uploading">Uploading the downloaded audio file.</string>
     <string name="ad_skip_queued">Analysis queued on the service.</string>
     <string name="ad_skip_running">Analysis running on the service.</string>
@@ -1132,5 +1133,4 @@
     <string name="ad_skip_cancelling">Cancellation requested. Waiting for the service to acknowledge it.</string>
     <string name="ad_skip_expired">The service job has expired. A fresh submission is required.</string>
     <string name="ad_skip_configuration">Service configuration changed. This job is paused to prevent uploading to a different service.</string>
-    <string name="ad_skip_unverified">Ad skipping unavailable until this downloaded file has been verified.</string>
 </resources>

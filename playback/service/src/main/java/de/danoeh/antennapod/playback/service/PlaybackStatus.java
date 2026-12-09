@@ -9,13 +9,12 @@ public abstract class PlaybackStatus {
      * currently being played and the current player status is playing.
      */
     public static boolean isCurrentlyPlaying(FeedMedia media) {
-        return isPlaying(media) && PlaybackService.isRunning
+        return isPlaying(media) && PlaybackServiceInterface.isPlaying
                 && ((PlaybackPreferences.getCurrentPlayerStatus() == PlaybackPreferences.PLAYER_STATUS_PLAYING));
     }
 
     public static boolean isPlaying(FeedMedia media) {
-        return PlaybackPreferences.getCurrentlyPlayingMediaType() == FeedMedia.PLAYABLE_TYPE_FEEDMEDIA
-                && media != null
+        return media != null
                 && PlaybackPreferences.getCurrentlyPlayingFeedMediaId() == media.getId();
     }
 }

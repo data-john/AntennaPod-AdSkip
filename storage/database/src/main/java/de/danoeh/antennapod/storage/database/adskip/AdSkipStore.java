@@ -17,6 +17,10 @@ import java.util.List;
 import java.util.UUID;
 
 public final class AdSkipStore {
+    public interface RecordUpdater {
+        JSONObject update(JSONObject current) throws JSONException;
+    }
+
     private final File directory;
 
     public AdSkipStore(Context context) {
@@ -24,7 +28,7 @@ public final class AdSkipStore {
     }
 
     public static String signature(FeedMedia media) {
-        if (!media.localFileAvailable() || media.getLocalFileUrl() == null) {
+        if (media == null || !media.localFileAvailable() || media.getLocalFileUrl() == null) {
             return "";
         }
         File file = new File(media.getLocalFileUrl());
@@ -81,20 +85,44 @@ public final class AdSkipStore {
 
     public JSONObject readForMedia(FeedMedia media, String origin, String configuration)
             throws IOException, JSONException {
-        try {
-            return read(media.getId());
-        } catch (IOException | JSONException e) {
-            JSONObject record = create(media, origin, configuration).put("status", "INVALID").put("corrupt_record", true);
-            save(record, null);
-            return record;
+        synchronized (AdSkipStore.class) {
+            try {
+                return read(media.getId());
+            } catch (IOException | JSONException e) {
+                JSONObject record = create(media, origin, configuration)
+                        .put("status", "INVALID")
+                        .put("corrupt_record", true);
+                save(record, null);
+                return record;
+            }
         }
     }
 
     public JSONObject create(FeedMedia media, String origin, String configuration) throws JSONException {
-        return new JSONObject().put("version", 1).put("media_id", media.getId())
-                .put("signature", signature(media)).put("origin", origin).put("configuration", configuration)
-                .put("generation", UUID.randomUUID().toString()).put("submission_key", UUID.randomUUID().toString())
-                .put("status", "WAITING").put("network_attempts", 0).put("next_attempt", 0);
+        return new JSONObject()
+                .put("version", 1)
+                .put("media_id", media.getId())
+                .put("signature", signature(media))
+                .put("origin", origin)
+                .put("configuration", configuration)
+                .put("generation", UUID.randomUUID().toString())
+                .put("submission_key", UUID.randomUUID().toString())
+                .put("status", "WAITING")
+                .put("network_attempts", 0)
+                .put("next_attempt", 0);
+    }
+
+    public JSONObject update(long mediaId, RecordUpdater updater) throws IOException, JSONException {
+        synchronized (AdSkipStore.class) {
+            JSONObject current = read(mediaId);
+            JSONObject updated = updater.update(current);
+            if (updated == null) {
+                delete(mediaId);
+                return null;
+            }
+            save(updated, null);
+            return updated;
+        }
     }
 
     public boolean save(JSONObject record, String expectedGeneration) throws IOException, JSONException {
@@ -105,11 +133,21 @@ public final class AdSkipStore {
                 if (current == null || !expectedGeneration.equals(current.getString("generation"))) {
                     return false;
                 }
-                if (current.optBoolean("cancel_pending")) {
+                if (current.optBoolean("cancel_pending") && !record.optBoolean("cancel_pending")) {
                     record.put("cancel_pending", true);
+                    record.put("next_attempt", 0);
                 }
-                if (current.optBoolean("retry_pending")) {
+                if (current.optBoolean("user_cancelled") && !record.optBoolean("retry_pending")
+                        && !record.has("job_id") && !record.optBoolean("admission_uncertain")) {
+                    record.put("user_cancelled", true);
+                    record.put("download_suppressed", true);
+                    record.put("status", "CANCELLED");
+                }
+                if (current.optBoolean("retry_pending") && !record.optBoolean("retry_pending")) {
                     record.put("retry_pending", true);
+                    record.put("priority_at", current.optLong("priority_at", System.currentTimeMillis()));
+                    record.put("next_attempt", 0);
+                    record.put("network_attempts", 0);
                 }
             }
             if (!directory.isDirectory() && !directory.mkdirs()) {
@@ -158,7 +196,9 @@ public final class AdSkipStore {
         synchronized (AdSkipStore.class) {
             JSONObject record = read(mediaId);
             if (record != null && record.optBoolean("download_requested")) {
-                record.put("download_suppressed", true).put("status", "DOWNLOAD_FAILED");
+                record.put("download_suppressed", true)
+                        .put("user_cancelled", true)
+                        .put("status", "DOWNLOAD_FAILED");
                 save(record, null);
             }
         }
@@ -170,10 +210,58 @@ public final class AdSkipStore {
             if (record == null) {
                 return;
             }
-            record.put(cancel ? "cancel_pending" : "retry_pending", true);
-            record.put(cancel ? "retry_pending" : "cancel_pending", false);
-            record.put("next_attempt", 0).put("network_attempts", 0);
+            applyRequest(record, cancel);
             save(record, null);
+        }
+    }
+
+    public void requestForMedia(FeedMedia media, String origin, String configuration, boolean cancel)
+            throws IOException, JSONException {
+        synchronized (AdSkipStore.class) {
+            JSONObject record;
+            try {
+                record = read(media.getId());
+            } catch (IOException | JSONException e) {
+                record = null;
+            }
+            if (record == null) {
+                if (cancel) {
+                    return;
+                }
+                record = create(media, origin, configuration);
+            }
+            applyRequest(record, cancel);
+            save(record, null);
+        }
+    }
+
+    private void applyRequest(JSONObject record, boolean cancel) throws JSONException {
+        if (cancel) {
+            record.put("cancel_pending", true)
+                    .put("retry_pending", false)
+                    .put("user_cancelled", true)
+                    .put("next_attempt", 0)
+                    .put("network_attempts", 0);
+            if (!record.has("job_id") && !record.optBoolean("admission_uncertain")) {
+                record.put("download_suppressed", true)
+                        .put("status", "CANCELLED");
+            } else {
+                String status = record.optString("status");
+                if (!"CANCELLED".equals(status) && !"READY".equals(status)
+                        && !"EMPTY".equals(status) && !"DEGRADED".equals(status)) {
+                    record.put("status", "CANCELLING");
+                }
+            }
+        } else {
+            record.put("retry_pending", true)
+                    .put("cancel_pending", false)
+                    .put("user_cancelled", false)
+                    .put("next_attempt", 0)
+                    .put("network_attempts", 0)
+                    .put("priority_at", System.currentTimeMillis());
+            record.remove("last_error");
+            record.remove("http_status");
+            record.remove("last_dispatch_reason");
         }
     }
 
@@ -188,6 +276,58 @@ public final class AdSkipStore {
             save(current, null);
             record.put(key, false);
             return true;
+        }
+    }
+
+    public boolean resetBackoffForRetry(long minAgeMs) {
+        synchronized (AdSkipStore.class) {
+            boolean changed = false;
+            long now = System.currentTimeMillis();
+            for (long id : mediaIds()) {
+                try {
+                    JSONObject record = read(id);
+                    if (record == null) {
+                        continue;
+                    }
+                    String status = record.optString("status");
+                    boolean recoverable = "UNAVAILABLE".equals(status) || "WAITING_NETWORK".equals(status);
+                    if (recoverable && record.optLong("next_attempt") > now
+                            && now - record.optLong("updated") >= minAgeMs) {
+                        record.put("next_attempt", 0);
+                        save(record, null);
+                        changed = true;
+                    }
+                } catch (IOException | JSONException expected) {
+                    continue;
+                }
+            }
+            return changed;
+        }
+    }
+
+    public boolean clearCredentialsErrors(String origin) {
+        synchronized (AdSkipStore.class) {
+            boolean changed = false;
+            for (long id : mediaIds()) {
+                try {
+                    JSONObject record = read(id);
+                    if (record == null || !origin.equals(record.optString("origin"))) {
+                        continue;
+                    }
+                    if ("CREDENTIALS".equals(record.optString("status"))) {
+                        record.put("status", record.has("job_id") ? "QUEUED" : "WAITING")
+                                .put("next_attempt", 0)
+                                .put("network_attempts", 0);
+                        record.remove("last_error");
+                        record.remove("http_status");
+                        save(record, null);
+                        changed = true;
+                    }
+                } catch (IOException | JSONException expected) {
+                    continue;
+                }
+            }
+            return changed;
         }
     }
 }

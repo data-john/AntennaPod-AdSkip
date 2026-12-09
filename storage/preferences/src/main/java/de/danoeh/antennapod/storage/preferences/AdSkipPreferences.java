@@ -8,6 +8,7 @@ import android.util.AtomicFile;
 import androidx.preference.PreferenceManager;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -18,7 +19,6 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
-import java.io.IOException;
 
 public final class AdSkipPreferences {
     public static final String ENABLED = "adSkipEnabled";
@@ -26,6 +26,7 @@ public final class AdSkipPreferences {
     public static final String SHOW_QUEUE_STATUS = "adSkipShowQueueStatus";
     public static final String MOBILE_DATA = "adSkipMobileData";
     public static final String ORIGIN = "adSkipOrigin";
+    public static final String TOKEN_UPDATED = "adSkipTokenUpdated";
     private static final String GENERATION = "adSkipGeneration";
     private static final String KEY_ALIAS = "AudioAdDetectToken";
 
@@ -71,7 +72,7 @@ public final class AdSkipPreferences {
     }
 
     public static void changeGeneration(Context context) {
-        preferences(context).edit().putString(GENERATION, UUID.randomUUID().toString()).commit();
+        preferences(context).edit().putString(GENERATION, UUID.randomUUID().toString()).apply();
     }
 
     private static AtomicFile tokenFile(Context context) {
@@ -111,7 +112,7 @@ public final class AdSkipPreferences {
             file.failWrite(stream);
             throw e;
         }
-        changeGeneration(context);
+        preferences(context).edit().putLong(TOKEN_UPDATED, System.currentTimeMillis()).apply();
     }
 
     public static synchronized String token(Context context) throws GeneralSecurityException, IOException {
@@ -122,5 +123,14 @@ public final class AdSkipPreferences {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, Arrays.copyOfRange(bytes, 1, 13)));
         return new String(cipher.doFinal(Arrays.copyOfRange(bytes, 13, bytes.length)), StandardCharsets.UTF_8);
+    }
+
+    public static boolean hasToken(Context context) {
+        try {
+            token(context);
+            return true;
+        } catch (Exception expected) {
+            return false;
+        }
     }
 }

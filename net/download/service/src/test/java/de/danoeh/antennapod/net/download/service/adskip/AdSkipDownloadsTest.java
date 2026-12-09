@@ -8,6 +8,7 @@ import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.model.playback.MediaType;
 import de.danoeh.antennapod.net.common.NetworkUtils;
 import de.danoeh.antennapod.net.download.serviceinterface.DownloadServiceInterface;
+import de.danoeh.antennapod.storage.database.DBReader;
 import de.danoeh.antennapod.storage.database.adskip.AdSkipStore;
 import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import de.danoeh.antennapod.storage.preferences.UserPreferences;
@@ -174,6 +175,29 @@ public class AdSkipDownloadsTest {
         Mockito.verify(downloads).download(context, item, false);
         Mockito.verify(downloads).download(context, second, false);
         store.delete(21);
+    }
+
+    @Test
+    public void succeededDownloadWorkDoesNotFalselyFailBeforeDbSync() throws Exception {
+        reconcile(new long[0]);
+        WorkInfo succeeded = Mockito.mock(WorkInfo.class);
+        when(succeeded.getState()).thenReturn(WorkInfo.State.SUCCEEDED);
+        when(manager.getWorkInfosForUniqueWork(media.getDownloadUrl()))
+                .thenReturn(Futures.immediateFuture(List.of(succeeded)));
+        try (MockedStatic<DBReader> db = Mockito.mockStatic(DBReader.class)) {
+            db.when(() -> DBReader.getFeedMedia(20L)).thenReturn(media);
+            assertTrue(reconcile(new long[0]));
+            assertEquals("WAITING_DOWNLOAD", store.read(20).getString("status"));
+            assertFalse(store.read(20).optBoolean("download_suppressed"));
+        }
+    }
+
+    @Test
+    public void missingDownloadUrlMarksUnsupportedWithoutCrashing() throws Exception {
+        when(media.getDownloadUrl()).thenReturn(null);
+        assertFalse(reconcile(new long[0]));
+        assertEquals("UNSUPPORTED", store.read(20).getString("status"));
+        Mockito.verifyNoInteractions(downloads);
     }
 
     private boolean reconcile(long[] resume) throws Exception {

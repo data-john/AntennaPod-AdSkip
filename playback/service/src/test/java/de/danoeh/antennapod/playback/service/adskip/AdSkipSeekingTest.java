@@ -1,14 +1,12 @@
 package de.danoeh.antennapod.playback.service.adskip;
 
+import android.content.Context;
 import androidx.media3.common.DeviceInfo;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
-import de.danoeh.antennapod.model.adskip.AdSkipRanges;
 import de.danoeh.antennapod.event.adskip.AdSkipEvent;
-import java.io.File;
-import java.nio.file.Files;
+import de.danoeh.antennapod.model.adskip.AdSkipRanges;
 import de.danoeh.antennapod.model.feed.FeedMedia;
-import de.danoeh.antennapod.playback.service.Media3PlaybackService;
 import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import org.junit.After;
 import org.junit.Before;
@@ -17,8 +15,9 @@ import org.junit.runner.RunWith;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.robolectric.RobolectricTestRunner;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import org.robolectric.RuntimeEnvironment;
+import java.io.File;
+import java.nio.file.Files;
 import java.util.Collections;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -28,15 +27,17 @@ import static org.mockito.Mockito.when;
 
 @RunWith(RobolectricTestRunner.class)
 public class AdSkipSeekingTest {
-    private Media3PlaybackService service;
+    private Context context;
     private Player player;
+    private FeedMedia media;
+    private AdSkipPlaybackController controller;
     private MockedStatic<AdSkipPreferences> preferences;
 
     @Before
-    public void setUp() throws Exception {
-        service = new Media3PlaybackService();
+    public void setUp() {
+        context = RuntimeEnvironment.getApplication();
         player = Mockito.mock(Player.class);
-        FeedMedia media = Mockito.mock(FeedMedia.class);
+        media = Mockito.mock(FeedMedia.class);
         when(media.getId()).thenReturn(5L);
         when(media.localFileAvailable()).thenReturn(true);
         when(media.getLocalFileUrl()).thenReturn("/local/audio.mp3");
@@ -45,64 +46,66 @@ public class AdSkipSeekingTest {
         when(player.getDeviceInfo()).thenReturn(DeviceInfo.UNKNOWN);
         when(player.getCurrentPosition()).thenReturn(1500L);
         when(player.isPlaying()).thenReturn(true);
-        set("player", player);
-        set("currentPlayable", media);
-        set("adSkipRanges", new AdSkipRanges(Collections.singletonList(new AdSkipRanges.Range(1000, 2000)), 10000));
+        controller = new AdSkipPlaybackController(context, player);
+        controller.setLoadedStateForTest(media,
+                new AdSkipRanges(Collections.singletonList(new AdSkipRanges.Range(1000, 2000)), 10000),
+                null);
         preferences = Mockito.mockStatic(AdSkipPreferences.class);
-        preferences.when(() -> AdSkipPreferences.isEnabled(service)).thenReturn(true);
-        preferences.when(() -> AdSkipPreferences.autoSkip(service)).thenReturn(true);
+        preferences.when(() -> AdSkipPreferences.isEnabled(context)).thenReturn(true);
+        preferences.when(() -> AdSkipPreferences.autoSkip(context)).thenReturn(true);
     }
 
     @After
     public void tearDown() {
+        controller.release();
         preferences.close();
     }
 
     @Test
-    public void automaticSeekUsesRangeEndAndSuppressesUnacknowledgedRepeats() throws Exception {
-        assertTrue(check(false));
-        assertFalse(check(false));
+    public void automaticSeekUsesRangeEndAndSuppressesUnacknowledgedRepeats() {
+        assertTrue(controller.check(false));
+        assertFalse(controller.check(false));
         verify(player).seekTo(2000L);
     }
 
     @Test
-    public void automaticOffStillAllowsManualSkipWhilePaused() throws Exception {
-        preferences.when(() -> AdSkipPreferences.autoSkip(service)).thenReturn(false);
+    public void automaticOffStillAllowsManualSkipWhilePaused() {
+        preferences.when(() -> AdSkipPreferences.autoSkip(context)).thenReturn(false);
         when(player.isPlaying()).thenReturn(false);
-        assertFalse(check(false));
-        assertTrue(check(true));
+        assertFalse(controller.check(false));
+        assertTrue(controller.skipManually());
         verify(player).seekTo(2000L);
     }
 
     @Test
-    public void pausedAutomaticPlaybackDoesNotSeek() throws Exception {
+    public void pausedAutomaticPlaybackDoesNotSeek() {
         when(player.isPlaying()).thenReturn(false);
-        assertFalse(check(false));
+        assertFalse(controller.check(false));
         verify(player, never()).seekTo(2000L);
     }
 
     @Test
-    public void staleEpisodeStreamingAndCastCannotUseLocalRanges() throws Exception {
+    public void staleEpisodeStreamingAndCastCannotUseLocalRanges() {
         when(player.getCurrentMediaItem()).thenReturn(new MediaItem.Builder()
                 .setMediaId("6").setUri("/local/audio.mp3").build());
-        assertFalse(check(true));
+        assertFalse(controller.skipManually());
         when(player.getCurrentMediaItem()).thenReturn(new MediaItem.Builder()
                 .setMediaId("5").setUri("https://example.com/audio.mp3").build());
-        assertFalse(check(true));
+        assertFalse(controller.skipManually());
         when(player.getCurrentMediaItem()).thenReturn(new MediaItem.Builder()
                 .setMediaId("5").setUri("/local/audio.mp3").build());
         when(player.getDeviceInfo()).thenReturn(new DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).build());
-        assertFalse(check(true));
+        assertFalse(controller.skipManually());
         verify(player, never()).seekTo(2000L);
     }
 
     @Test
-    public void rangeEndAndDisabledIntegrationNeverSeek() throws Exception {
+    public void rangeEndAndDisabledIntegrationNeverSeek() {
         when(player.getCurrentPosition()).thenReturn(2000L);
-        assertFalse(check(true));
+        assertFalse(controller.skipManually());
         when(player.getCurrentPosition()).thenReturn(1500L);
-        preferences.when(() -> AdSkipPreferences.isEnabled(service)).thenReturn(false);
-        assertFalse(check(true));
+        preferences.when(() -> AdSkipPreferences.isEnabled(context)).thenReturn(false);
+        assertFalse(controller.skipManually());
         verify(player, never()).seekTo(2000L);
     }
 
@@ -111,34 +114,24 @@ public class AdSkipSeekingTest {
         File file = File.createTempFile("adskip-cache", ".audio");
         try (MockedStatic<AdSkipPlayback> loader = Mockito.mockStatic(AdSkipPlayback.class)) {
             Files.write(file.toPath(), new byte[]{1, 2, 3});
-            FeedMedia media = Mockito.mock(FeedMedia.class);
-            when(media.getId()).thenReturn(5L);
-            when(media.localFileAvailable()).thenReturn(true);
-            when(media.getLocalFileUrl()).thenReturn(file.getAbsolutePath());
-            set("currentPlayable", media);
+            FeedMedia localMedia = Mockito.mock(FeedMedia.class);
+            when(localMedia.getId()).thenReturn(5L);
+            when(localMedia.localFileAvailable()).thenReturn(true);
+            when(localMedia.getLocalFileUrl()).thenReturn(file.getAbsolutePath());
+            String signature = file.getAbsolutePath() + ":" + file.length() + ":" + file.lastModified();
+            controller.setLoadedStateForTest(localMedia,
+                    new AdSkipRanges(Collections.singletonList(new AdSkipRanges.Range(1000, 2000)), 10000),
+                    signature);
             when(player.getCurrentMediaItem()).thenReturn(new MediaItem.Builder()
                     .setMediaId("5").setUri(file.getAbsolutePath()).build());
-            set("adSkipSignature", file.getAbsolutePath() + ":" + file.length() + ":" + file.lastModified());
             when(player.isPlaying()).thenReturn(false);
-            service.onAdSkipChanged(new AdSkipEvent(99));
-            service.onAdSkipChanged(new AdSkipEvent(5));
-            service.onAdSkipChanged(new AdSkipEvent(-1));
+            controller.onAdSkipChanged(new AdSkipEvent(99));
+            controller.onAdSkipChanged(new AdSkipEvent(5));
+            controller.onAdSkipChanged(new AdSkipEvent(-1));
             loader.verifyNoInteractions();
-            assertTrue(check(true));
+            assertTrue(controller.skipManually());
         } finally {
             file.delete();
         }
-    }
-
-    private void set(String name, Object value) throws Exception {
-        Field field = Media3PlaybackService.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(service, value);
-    }
-
-    private boolean check(boolean manual) throws Exception {
-        Method method = Media3PlaybackService.class.getDeclaredMethod("checkAdSkip", boolean.class);
-        method.setAccessible(true);
-        return (boolean) method.invoke(service, manual);
     }
 }

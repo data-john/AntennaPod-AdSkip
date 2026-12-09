@@ -1,5 +1,7 @@
 package de.danoeh.antennapod.net.common.adskip;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import okhttp3.Call;
 import okhttp3.HttpUrl;
@@ -8,10 +10,13 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import okio.BufferedSink;
+import okio.Okio;
+import okio.Source;
 import org.json.JSONException;
 import org.json.JSONObject;
-import java.io.File;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
@@ -28,44 +33,91 @@ public final class AudioAdDetectClient {
         }
     }
 
-    private final OkHttpClient client;
+    private static final OkHttpClient SHARED_CLIENT = new OkHttpClient();
+    private final OkHttpClient uploadClient;
+    private final OkHttpClient controlClient;
     private final HttpUrl origin;
     private final String token;
     private volatile Call activeCall;
 
     public AudioAdDetectClient(String origin, String token) {
-        this(origin, token, new OkHttpClient());
+        this(origin, token, SHARED_CLIENT);
     }
 
     AudioAdDetectClient(String origin, String token, OkHttpClient baseClient) {
-        client = baseClient.newBuilder().followRedirects(false).followSslRedirects(false)
-                .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(110, TimeUnit.SECONDS).writeTimeout(110, TimeUnit.SECONDS)
-                .callTimeout(115, TimeUnit.SECONDS).build();
+        uploadClient = baseClient.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .retryOnConnectionFailure(false)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(110, TimeUnit.SECONDS)
+                .writeTimeout(110, TimeUnit.SECONDS)
+                .callTimeout(115, TimeUnit.SECONDS)
+                .build();
+        controlClient = baseClient.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .retryOnConnectionFailure(false)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .writeTimeout(25, TimeUnit.SECONDS)
+                .callTimeout(30, TimeUnit.SECONDS)
+                .build();
         this.origin = HttpUrl.get(AdSkipPreferences.validateOrigin(origin));
         this.token = token;
     }
 
     public JSONObject upload(File file, String sha256, String key) throws IOException, JSONException {
+        return upload(file, sha256, key, null);
+    }
+
+    public JSONObject upload(File file, String sha256, String key, @Nullable Runnable onTransferStarted)
+            throws IOException, JSONException {
         HttpUrl url = route(null, null).newBuilder().addPathSegment("upload")
                 .addQueryParameter("expected_sha256", sha256).build();
-        return execute(new Request.Builder().url(url).header("Idempotency-Key", key)
-                .post(RequestBody.create(file, MediaType.get("application/octet-stream"))), 202);
+        MediaType contentType = MediaType.get("application/octet-stream");
+        RequestBody body = new RequestBody() {
+            private boolean notified;
+
+            @Nullable
+            @Override
+            public MediaType contentType() {
+                return contentType;
+            }
+
+            @Override
+            public long contentLength() {
+                return file.length();
+            }
+
+            @Override
+            public void writeTo(@NonNull BufferedSink sink) throws IOException {
+                if (!notified && onTransferStarted != null) {
+                    notified = true;
+                    onTransferStarted.run();
+                }
+                try (Source source = Okio.source(file)) {
+                    sink.writeAll(source);
+                }
+            }
+        };
+        return execute(uploadClient, new Request.Builder().url(url)
+                .header("Idempotency-Key", key).post(body), 202);
     }
 
     public JSONObject status(String jobId) throws IOException, JSONException {
-        return execute(new Request.Builder().url(route(jobId, null)).get(), 200);
+        return execute(controlClient, new Request.Builder().url(route(jobId, null)).get(), 200);
     }
 
     public JSONObject result(String jobId) throws IOException, JSONException {
-        return execute(new Request.Builder().url(route(jobId, "result")).get(), 200);
+        return execute(controlClient, new Request.Builder().url(route(jobId, "result")).get(), 200);
     }
 
     public JSONObject action(String jobId, String action) throws IOException, JSONException {
         if (!"retry".equals(action) && !"cancel".equals(action)) {
             throw new IllegalArgumentException("Invalid action");
         }
-        return execute(new Request.Builder().url(route(jobId, action))
+        return execute(controlClient, new Request.Builder().url(route(jobId, action))
                 .post(RequestBody.create(new byte[0], null)), 202);
     }
 
@@ -80,8 +132,9 @@ public final class AudioAdDetectClient {
         return builder.build();
     }
 
-    private JSONObject execute(Request.Builder request, int expectedCode) throws IOException, JSONException {
-        Call call = client.newCall(request.header("Authorization", "Bearer " + token).build());
+    private JSONObject execute(OkHttpClient httpClient, Request.Builder request, int expectedCode)
+            throws IOException, JSONException {
+        Call call = httpClient.newCall(request.header("Authorization", "Bearer " + token).build());
         activeCall = call;
         try (Response response = call.execute()) {
             if (response.code() != expectedCode) {
