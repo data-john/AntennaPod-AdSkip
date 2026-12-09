@@ -1,11 +1,24 @@
 package de.danoeh.antennapod.net.download.service.adskip;
 
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.media.MediaMetadataRetriever;
+import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 import androidx.annotation.NonNull;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import androidx.work.ForegroundInfo;
+import androidx.work.WorkInfo;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import de.danoeh.antennapod.event.adskip.AdSkipEvent;
 import de.danoeh.antennapod.model.MediaMetadataRetrieverCompat;
 import de.danoeh.antennapod.model.adskip.AdSkipState;
@@ -14,9 +27,11 @@ import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.model.playback.MediaType;
 import de.danoeh.antennapod.net.common.adskip.AdSkipResultParser;
 import de.danoeh.antennapod.net.common.adskip.AudioAdDetectClient;
+import de.danoeh.antennapod.net.download.service.R;
 import de.danoeh.antennapod.storage.database.DBReader;
 import de.danoeh.antennapod.storage.database.adskip.AdSkipStore;
 import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
+import de.danoeh.antennapod.ui.notifications.NotificationUtils;
 import org.greenrobot.eventbus.EventBus;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -41,12 +56,15 @@ public class AdSkipWorker extends Worker {
     private static final int MAX_SERVER_ERROR_ATTEMPTS = 5;
     private static final int MAX_UPLOAD_TRANSFER_ATTEMPTS = 3;
     private static final int MAX_CANCEL_ATTEMPTS = 2;
+    private static final long STOP_RETRY_COOLDOWN_MS = 30_000L;
+    private static final long UPLOAD_WAKELOCK_TIMEOUT_MS = 610_000L;
     private static final ReentrantLock WORK_LOCK = new ReentrantLock();
 
     private static volatile AudioAdDetectClient uploading;
     private static volatile long uploadingMediaId = -1;
     private static volatile long uploadingBytesSent;
     private static volatile long uploadingTotalBytes;
+    private static volatile String uploadCancelReason;
     private volatile AudioAdDetectClient client;
     private final AdSkipStore store;
     private JSONObject record;
@@ -165,8 +183,15 @@ public class AdSkipWorker extends Worker {
             }
         }
         if (isStopped()) {
+            int stopReason = currentStopReason();
+            Log.w(TAG, "runWorkLoop stopped: stopReason=" + stopReason);
             if (record != null && "UPLOADING".equals(record.optString("status")) && !isRecordSuperseded()) {
-                update(AdSkipState.WAITING);
+                try {
+                    record.put("next_attempt", System.currentTimeMillis() + STOP_RETRY_COOLDOWN_MS);
+                } catch (JSONException ignored) {
+                    Log.w(TAG, "Failed to set stop retry cooldown");
+                }
+                updateWithError(AdSkipState.WAITING, "Upload interrupted (stop reason " + stopReason + ")", 0);
             }
             return Long.MIN_VALUE;
         }
@@ -591,8 +616,12 @@ public class AdSkipWorker extends Worker {
         uploadingMediaId = mediaId;
         uploadingBytesSent = 0;
         uploadingTotalBytes = totalBytes;
+        uploadCancelReason = null;
         uploading = client;
+        final long uploadStartedAt = System.currentTimeMillis();
         final long[] lastProgressPost = {0L, -1L};
+        boolean foregroundPromoted = tryPromoteForeground(0);
+        PowerManager.WakeLock wakeLock = acquireUploadWakeLock(context);
         try {
             if (!AdSkipDownloads.uploadAllowed(context)) {
                 Log.i(TAG, "advance: network disallowed at upload time, deferring");
@@ -619,22 +648,39 @@ public class AdSkipWorker extends Worker {
                 if (percent != lastProgressPost[1] && (now - lastProgressPost[0] >= 1000L || percent == 100)) {
                     lastProgressPost[0] = now;
                     lastProgressPost[1] = percent;
+                    if (foregroundPromoted) {
+                        updateUploadNotification(percent);
+                    }
                     EventBus.getDefault().post(new AdSkipEvent(mediaId));
                 }
             }));
             return Long.MIN_VALUE;
+        } catch (AudioAdDetectClient.ApiException e) {
+            throw e;
         } catch (IOException e) {
+            long elapsedSec = Math.max(0L, (System.currentTimeMillis() - uploadStartedAt) / 1000L);
+            String cancelReason = uploadCancelReason;
+            Log.w(TAG, "uploadAudio failed: type=" + e.getClass().getSimpleName()
+                    + " msg=" + e.getMessage() + " cancelReason=" + cancelReason
+                    + " sent=" + uploadingBytesSent + "/" + uploadingTotalBytes
+                    + " elapsed=" + elapsedSec + "s", e);
+            String described = describeIoError(e, cancelReason);
             if (uploadingBytesSent > 0 && uploadingTotalBytes > 0) {
-                throw new IOException(sanitizeError(e.getMessage()) + " ("
+                throw new IOException(described + " ("
                         + formatMegabytes(uploadingBytesSent) + " / "
-                        + formatMegabytes(uploadingTotalBytes) + ")", e);
+                        + formatMegabytes(uploadingTotalBytes) + ", " + elapsedSec + "s)", e);
+            }
+            if (!described.equals(sanitizeError(e.getMessage()))) {
+                throw new IOException(described, e);
             }
             throw e;
         } finally {
+            releaseWakeLock(wakeLock);
             uploading = null;
             uploadingMediaId = -1;
             uploadingBytesSent = 0;
             uploadingTotalBytes = 0;
+            uploadCancelReason = null;
         }
     }
 
@@ -838,7 +884,8 @@ public class AdSkipWorker extends Worker {
                 updateWithError(AdSkipState.CANCELLING, error, 0);
                 return delay;
             }
-            long backoff = Math.min(MAX_UNAVAILABLE_BACKOFF_SECONDS, 15L << Math.min(attempts - 1, 6));
+            long minBackoff = uploadTransferredBytes ? 30L : 15L;
+            long backoff = Math.min(MAX_UNAVAILABLE_BACKOFF_SECONDS, minBackoff << Math.min(attempts - 1, 6));
             long delay = Math.max(Math.min(MAX_RETRY_AFTER_SECONDS, retryAfter), backoff);
             boolean giveUp = failAfterMaxAttempts && attempts >= maxAttempts;
             record.put("network_attempts", attempts)
@@ -874,7 +921,106 @@ public class AdSkipWorker extends Worker {
             return "Connection error";
         }
         String trimmed = message.replace('\n', ' ').replace('\r', ' ').trim();
-        return trimmed.length() > 80 ? trimmed.substring(0, 80) : trimmed;
+        return trimmed.length() > 120 ? trimmed.substring(0, 120) : trimmed;
+    }
+
+    private static String describeIoError(IOException e, String cancelReason) {
+        String message = sanitizeError(e.getMessage());
+        if (cancelReason != null && !cancelReason.isEmpty()) {
+            return message + " [" + cancelReason + "]";
+        }
+        if (e.getClass() != IOException.class) {
+            return e.getClass().getSimpleName() + ": " + message;
+        }
+        return message;
+    }
+
+    private boolean tryPromoteForeground(int percent) {
+        try {
+            setForegroundAsync(createUploadForegroundInfo(percent)).get();
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception e) {
+            Log.d(TAG, "Foreground upload promotion unavailable: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private Notification createUploadNotification(int percent) {
+        Context context = getApplicationContext();
+        String title = context.getString(R.string.ad_skip_title);
+        String text = percent >= 0
+                ? context.getString(R.string.ad_skip_indicator_upload_progress, percent)
+                : context.getString(R.string.ad_skip_stage_upload);
+        return new NotificationCompat.Builder(context, NotificationUtils.CHANNEL_ID_DOWNLOADING)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setSmallIcon(R.drawable.ic_notification_sync)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setProgress(100, Math.max(0, percent), percent < 0)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build();
+    }
+
+    private ForegroundInfo createUploadForegroundInfo(int percent) {
+        Notification notification = createUploadNotification(percent);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return new ForegroundInfo(R.id.notification_ad_skip_upload, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        }
+        return new ForegroundInfo(R.id.notification_ad_skip_upload, notification);
+    }
+
+    private void updateUploadNotification(int percent) {
+        Context context = getApplicationContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            nm.notify(R.id.notification_ad_skip_upload, createUploadNotification(percent));
+        }
+    }
+
+    private static PowerManager.WakeLock acquireUploadWakeLock(Context context) {
+        try {
+            PowerManager powerManager = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (powerManager == null) {
+                return null;
+            }
+            PowerManager.WakeLock wakeLock = powerManager.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "AntennaPod:AdSkipUpload");
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire(UPLOAD_WAKELOCK_TIMEOUT_MS);
+            return wakeLock;
+        } catch (Exception e) {
+            Log.d(TAG, "Upload wake lock unavailable: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private static void releaseWakeLock(PowerManager.WakeLock wakeLock) {
+        if (wakeLock != null) {
+            try {
+                if (wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+            } catch (Exception e) {
+                Log.d(TAG, "Failed to release upload wake lock: " + e.getMessage());
+            }
+        }
+    }
+
+    @NonNull
+    @Override
+    public ListenableFuture<ForegroundInfo> getForegroundInfoAsync() {
+        return Futures.immediateFuture(createUploadForegroundInfo(-1));
     }
 
     private static boolean isServerTerminal(String serverStatus) {
@@ -918,8 +1064,14 @@ public class AdSkipWorker extends Worker {
     }
 
     static void stopUpload() {
+        stopUpload("stopped");
+    }
+
+    static void stopUpload(String reason) {
         AudioAdDetectClient active = uploading;
         if (active != null) {
+            uploadCancelReason = reason;
+            Log.i(TAG, "stopUpload: reason=" + reason + " media=" + uploadingMediaId);
             active.cancel();
         }
     }
@@ -927,14 +1079,24 @@ public class AdSkipWorker extends Worker {
     public static void stopUploadFor(long mediaId) {
         AudioAdDetectClient active = uploading;
         if (active != null && uploadingMediaId == mediaId) {
+            uploadCancelReason = "media_cancelled";
+            Log.i(TAG, "stopUploadFor: media=" + mediaId);
             active.cancel();
         }
     }
 
+    private int currentStopReason() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                ? getStopReason() : WorkInfo.STOP_REASON_UNKNOWN;
+    }
+
     @Override
     public void onStopped() {
+        int stopReason = currentStopReason();
+        Log.w(TAG, "onStopped: stopReason=" + stopReason + " media=" + uploadingMediaId);
         AudioAdDetectClient active = client;
         if (active != null) {
+            uploadCancelReason = "worker_stopped:" + stopReason;
             active.cancel();
         }
     }

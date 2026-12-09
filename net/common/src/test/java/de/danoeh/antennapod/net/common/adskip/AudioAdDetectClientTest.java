@@ -18,6 +18,7 @@ import java.util.List;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
 public class AudioAdDetectClientTest {
@@ -49,6 +50,7 @@ public class AudioAdDetectClientTest {
             assertEquals("/v1/analyses/upload", request.url().encodedPath());
             assertEquals("hash", request.url().queryParameter("expected_sha256"));
             assertEquals("application/octet-stream", request.body().contentType().toString());
+            assertTrue(request.body().isOneShot());
         }
         file.delete();
     }

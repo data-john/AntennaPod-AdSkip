@@ -29,6 +29,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.shadows.ShadowMediaMetadataRetriever;
 import java.io.File;
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
@@ -536,6 +537,8 @@ public class AdSkipWorkerTest {
             assertEquals(ListenableWorker.Result.retry(), result);
             assertEquals("WAITING", store.read(20).getString("status"));
             assertTrue(store.read(20).getBoolean("admission_uncertain"));
+            assertTrue(store.read(20).optLong("next_attempt") > System.currentTimeMillis());
+            assertTrue(store.read(20).optString("last_error").contains("stop reason"));
             assertFalse(store.read(20).has("job_id"));
             Mockito.verify(clients.constructed().get(0)).cancel();
             coordinator.verifyNoInteractions();
@@ -686,6 +689,31 @@ public class AdSkipWorkerTest {
             assertFalse(AdSkipWorker.isRunning());
             assertEquals(1, clients.constructed().size());
             assertEquals("QUEUED", store.read(20).getString("status"));
+        }
+    }
+
+    @Test
+    public void uploadTimeoutRecordsExceptionTypeAndAppliesTransferCooldown() throws Exception {
+        long before = System.currentTimeMillis();
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
+                        .thenAnswer(invocation -> {
+                            Runnable started = invocation.getArgument(3);
+                            if (started != null) {
+                                started.run();
+                            }
+                            AudioAdDetectClient.UploadProgressListener listener = invocation.getArgument(4);
+                            if (listener != null) {
+                                listener.onProgress(2, 4);
+                            }
+                            throw new SocketTimeoutException("timeout");
+                        }))) {
+            runWorker();
+            assertEquals(1, clients.constructed().size());
+            JSONObject record = store.read(20);
+            assertEquals("UNAVAILABLE", record.getString("status"));
+            assertTrue(record.getString("last_error").startsWith("SocketTimeoutException: timeout"));
+            assertTrue(record.getLong("next_attempt") >= before + 29_000L);
         }
     }
 

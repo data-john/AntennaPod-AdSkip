@@ -14,6 +14,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.preference.PreferenceManager;
+import androidx.work.BackoffPolicy;
 import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.ExistingWorkPolicy;
@@ -35,8 +36,9 @@ import org.greenrobot.eventbus.Subscribe;
 import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 public final class AdSkipCoordinator implements SharedPreferences.OnSharedPreferenceChangeListener {
@@ -44,7 +46,9 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
     static final String PERIODIC_WORK_NAME = "audio-ad-detect-periodic";
     private static final String TAG = "AdSkipCoordinator";
     private static final long MAX_DELAY_SECONDS = 3600L;
-    private static final ExecutorService SCHEDULER = Executors.newSingleThreadExecutor();
+    private static final long STOP_UPLOAD_DEBOUNCE_SECONDS = 8L;
+    private static final long BACKOFF_RESET_MIN_AGE_MS = 30_000L;
+    private static final ScheduledExecutorService SCHEDULER = Executors.newSingleThreadScheduledExecutor();
     private static final Object SCHEDULE_LOCK = new Object();
 
     private static AdSkipCoordinator instance;
@@ -56,6 +60,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
     private final SharedPreferences preferences;
     private volatile boolean lastNetworkAllowed;
     private volatile boolean lastNetworkConnected;
+    private ScheduledFuture<?> pendingStopUpload;
     private int startedActivities;
 
     private AdSkipCoordinator(Context context) {
@@ -66,7 +71,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
         registerNetworkCallback();
         registerLifecycleCallbacks();
         syncPeriodicWork(this.context);
-        schedule(this.context, 0, new long[0]);
+        schedule(this.context, 0, new long[0], false);
     }
 
     public static synchronized void initialize(Context context) {
@@ -149,6 +154,10 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
     }
 
     private static void schedule(Context context, long delaySeconds, long[] resume) {
+        schedule(context, delaySeconds, resume, true);
+    }
+
+    private static void schedule(Context context, long delaySeconds, long[] resume, boolean urgent) {
         Context appContext = context.getApplicationContext();
         long clamped = Math.max(0, Math.min(MAX_DELAY_SECONDS, delaySeconds));
         SCHEDULER.execute(() -> {
@@ -184,12 +193,20 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
                 }
                 long desiredRunAtMs = System.currentTimeMillis() + clamped * 1000L;
                 synchronized (SCHEDULE_LOCK) {
-                    if (pending && scheduledRunAtMs > 0 && desiredRunAtMs + 2000L >= scheduledRunAtMs) {
+                    if (pending && (!urgent || (scheduledRunAtMs > 0 && desiredRunAtMs + 2000L >= scheduledRunAtMs))) {
                         return;
                     }
                 }
+                if (AdSkipWorker.isRunning()) {
+                    synchronized (SCHEDULE_LOCK) {
+                        pendingReschedule = true;
+                        pendingRescheduleDelaySeconds = Math.min(pendingRescheduleDelaySeconds, clamped);
+                    }
+                    return;
+                }
+                ExistingWorkPolicy policy = pending ? ExistingWorkPolicy.REPLACE : ExistingWorkPolicy.KEEP;
                 OneTimeWorkRequest work = buildWorkRequest(clamped);
-                manager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, work).getResult().get();
+                manager.enqueueUniqueWork(WORK_NAME, policy, work).getResult().get();
                 synchronized (SCHEDULE_LOCK) {
                     scheduledRunAtMs = desiredRunAtMs;
                 }
@@ -205,7 +222,8 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
         Constraints constraints = new Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED).build();
         OneTimeWorkRequest.Builder builder = new OneTimeWorkRequest.Builder(AdSkipWorker.class)
-                .setConstraints(constraints);
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS);
         if (delaySeconds > 0) {
             builder.setInitialDelay(delaySeconds, TimeUnit.SECONDS);
         }
@@ -276,16 +294,41 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
         lastNetworkConnected = connected;
         lastNetworkAllowed = allowed;
         if (connected && !uploadAllowed && wasAllowed && NetworkUtils.networkAvailable()) {
-            AdSkipWorker.stopUpload();
+            scheduleDebouncedStopUpload();
+        } else if (uploadAllowed) {
+            cancelPendingStopUpload();
         }
         if ((connected && !wasConnected) || (allowed && !wasAllowed)) {
             SCHEDULER.execute(() -> {
-                if (AdSkipPreferences.isEnabled(context)) {
-                    new AdSkipStore(context).resetBackoffForRetry(10_000L);
+                if (AdSkipPreferences.isEnabled(context) && !AdSkipWorker.isRunning()) {
+                    new AdSkipStore(context).resetBackoffForRetry(BACKOFF_RESET_MIN_AGE_MS);
                 }
             });
-            schedule(context, 0, new long[0]);
+            schedule(context, 0, new long[0], false);
         }
+    }
+
+    private void scheduleDebouncedStopUpload() {
+        SCHEDULER.execute(() -> {
+            if (pendingStopUpload != null && !pendingStopUpload.isDone()) {
+                return;
+            }
+            pendingStopUpload = SCHEDULER.schedule(() -> {
+                pendingStopUpload = null;
+                if (!AdSkipDownloads.uploadAllowed(context) && NetworkUtils.networkAvailable()) {
+                    AdSkipWorker.stopUpload("network_restricted");
+                }
+            }, STOP_UPLOAD_DEBOUNCE_SECONDS, TimeUnit.SECONDS);
+        });
+    }
+
+    private void cancelPendingStopUpload() {
+        SCHEDULER.execute(() -> {
+            if (pendingStopUpload != null) {
+                pendingStopUpload.cancel(false);
+                pendingStopUpload = null;
+            }
+        });
     }
 
     private void registerLifecycleCallbacks() {
@@ -300,8 +343,12 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
             @Override
             public void onActivityStarted(@NonNull Activity activity) {
                 if (startedActivities++ == 0 && AdSkipPreferences.isEnabled(context)) {
-                    SCHEDULER.execute(() -> new AdSkipStore(context).resetBackoffForRetry(15_000L));
-                    schedule(context, 0, new long[0]);
+                    SCHEDULER.execute(() -> {
+                        if (!AdSkipWorker.isRunning()) {
+                            new AdSkipStore(context).resetBackoffForRetry(BACKOFF_RESET_MIN_AGE_MS);
+                        }
+                    });
+                    schedule(context, 0, new long[0], false);
                 }
             }
 
@@ -336,7 +383,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
                 && event.item != null && event.item.getMedia() != null) {
             AdSkipWorker.stopUploadFor(event.item.getMedia().getId());
         } else if (event.action == QueueEvent.Action.CLEARED) {
-            AdSkipWorker.stopUpload();
+            AdSkipWorker.stopUpload("queue_cleared");
         }
         List<FeedItem> additions = new ArrayList<>();
         if (event.action == QueueEvent.Action.ADDED && event.item != null) {
@@ -355,7 +402,12 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
         for (int i = 0; i < ids.size(); i++) {
             resume[i] = ids.get(i);
         }
-        schedule(context, 0, resume);
+        boolean urgent = !additions.isEmpty()
+                || event.action == QueueEvent.Action.REMOVED
+                || event.action == QueueEvent.Action.IRREVERSIBLE_REMOVED
+                || event.action == QueueEvent.Action.DELETED_MEDIA
+                || event.action == QueueEvent.Action.CLEARED;
+        schedule(context, 0, resume, urgent);
     }
 
     @Subscribe
@@ -365,7 +417,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
                 EventBus.getDefault().post(new AdSkipEvent(item.getMedia().getId()));
             }
         }
-        schedule(context, 0, new long[0]);
+        schedule(context, 0, new long[0], false);
     }
 
     @Override
@@ -375,7 +427,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
         }
         if (AdSkipPreferences.MOBILE_DATA.equals(key) || UserPreferences.PREF_MOBILE_UPDATE.equals(key)) {
             if (AdSkipPreferences.MOBILE_DATA.equals(key)) {
-                AdSkipWorker.stopUpload();
+                AdSkipWorker.stopUpload("mobile_data_setting");
             }
             WorkManager.getInstance(context).cancelAllWorkByTag("adSkipDownload");
             SCHEDULER.execute(() -> new AdSkipStore(context).resetBackoffForRetry(0));
@@ -383,7 +435,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
             return;
         }
         if (AdSkipPreferences.ENABLED.equals(key)) {
-            AdSkipWorker.stopUpload();
+            AdSkipWorker.stopUpload("disabled");
             syncPeriodicWork(context);
             EventBus.getDefault().post(new AdSkipEvent(-1));
             schedule(context, 0, new long[0]);

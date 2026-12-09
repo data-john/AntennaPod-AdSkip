@@ -57,7 +57,7 @@ public final class AudioAdDetectClient {
                 .protocols(Collections.singletonList(Protocol.HTTP_1_1))
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(590, TimeUnit.SECONDS)
-                .writeTimeout(180, TimeUnit.SECONDS)
+                .writeTimeout(590, TimeUnit.SECONDS)
                 .callTimeout(590, TimeUnit.SECONDS)
                 .build();
         controlClient = baseClient.newBuilder()
@@ -100,6 +100,11 @@ public final class AudioAdDetectClient {
             @Override
             public long contentLength() {
                 return totalBytes;
+            }
+
+            @Override
+            public boolean isOneShot() {
+                return true;
             }
 
             @Override
