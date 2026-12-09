@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 
 public class AdSkipWorker extends Worker {
     private static final String TAG = "AdSkipWorker";
@@ -40,6 +41,7 @@ public class AdSkipWorker extends Worker {
     private static final int MAX_SERVER_ERROR_ATTEMPTS = 5;
     private static final int MAX_UPLOAD_TRANSFER_ATTEMPTS = 3;
     private static final int MAX_CANCEL_ATTEMPTS = 2;
+    private static final ReentrantLock WORK_LOCK = new ReentrantLock();
 
     private static volatile AudioAdDetectClient uploading;
     private static volatile long uploadingMediaId = -1;
@@ -71,6 +73,28 @@ public class AdSkipWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        if (!WORK_LOCK.tryLock()) {
+            Log.i(TAG, "doWork: another worker instance is active, skipping");
+            return Result.success();
+        }
+        long finalDelay = Long.MIN_VALUE;
+        boolean scheduleFollowUp = false;
+        try {
+            finalDelay = runWorkLoop();
+            if (finalDelay == Long.MIN_VALUE) {
+                return Result.retry();
+            }
+            scheduleFollowUp = true;
+            return Result.success();
+        } finally {
+            WORK_LOCK.unlock();
+            if (scheduleFollowUp) {
+                AdSkipCoordinator.scheduleFromWorker(getApplicationContext(), finalDelay);
+            }
+        }
+    }
+
+    private long runWorkLoop() {
         long[] initialResume = getInputData().getLongArray("resume_downloads");
         long nextDelay = -1;
         boolean downloadsPending = false;
@@ -144,11 +168,9 @@ public class AdSkipWorker extends Worker {
             if (record != null && "UPLOADING".equals(record.optString("status")) && !isRecordSuperseded()) {
                 update(AdSkipState.WAITING);
             }
-            return Result.retry();
+            return Long.MIN_VALUE;
         }
-        long finalDelay = mergeDelay(nextDelay, downloadsPending ? 60L : -1L);
-        AdSkipCoordinator.scheduleFromWorker(getApplicationContext(), finalDelay);
-        return Result.success();
+        return mergeDelay(nextDelay, downloadsPending ? 60L : -1L);
     }
 
     private void reconcileLocalState(List<FeedItem> queue) throws IOException, JSONException {
@@ -889,6 +911,10 @@ public class AdSkipWorker extends Worker {
 
     private static String formatMegabytes(long bytes) {
         return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    static boolean isRunning() {
+        return WORK_LOCK.isLocked();
     }
 
     static void stopUpload() {

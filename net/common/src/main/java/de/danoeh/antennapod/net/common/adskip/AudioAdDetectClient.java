@@ -7,6 +7,7 @@ import okhttp3.Call;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
@@ -18,6 +19,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
 public final class AudioAdDetectClient {
@@ -52,9 +54,10 @@ public final class AudioAdDetectClient {
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
+                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
                 .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(120, TimeUnit.SECONDS)
-                .writeTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(590, TimeUnit.SECONDS)
+                .writeTimeout(180, TimeUnit.SECONDS)
                 .callTimeout(590, TimeUnit.SECONDS)
                 .build();
         controlClient = baseClient.newBuilder()
@@ -130,7 +133,9 @@ public final class AudioAdDetectClient {
             }
         };
         return execute(uploadClient, new Request.Builder().url(url)
-                .header("Idempotency-Key", key).post(body), 202);
+                .header("Idempotency-Key", key)
+                .header("Connection", "close")
+                .post(body), 202);
     }
 
     public JSONObject status(String jobId) throws IOException, JSONException {

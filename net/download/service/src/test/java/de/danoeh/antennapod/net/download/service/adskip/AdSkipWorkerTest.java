@@ -670,6 +670,26 @@ public class AdSkipWorkerTest {
     }
 
     @Test
+    public void concurrentWorkerInstanceSkipsWithoutDuplicateUpload() throws Exception {
+        AtomicReference<ListenableWorker.Result> secondResult = new AtomicReference<>();
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
+                        .thenAnswer(invocation -> {
+                            assertTrue(AdSkipWorker.isRunning());
+                            Thread second = new Thread(() -> secondResult.set(runWorker()));
+                            second.start();
+                            second.join(10_000);
+                            return job("queued");
+                        }))) {
+            assertEquals(ListenableWorker.Result.success(), runWorker());
+            assertEquals(ListenableWorker.Result.success(), secondResult.get());
+            assertFalse(AdSkipWorker.isRunning());
+            assertEquals(1, clients.constructed().size());
+            assertEquals("QUEUED", store.read(20).getString("status"));
+        }
+    }
+
+    @Test
     public void incompleteRecordIsRecoverableWithoutAutomaticSubmission() throws Exception {
         store.save(new JSONObject().put("version", 1).put("media_id", 20), null);
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class)) {

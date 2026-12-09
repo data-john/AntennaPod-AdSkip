@@ -175,7 +175,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
                         pending = true;
                     }
                 }
-                if (running) {
+                if (running || AdSkipWorker.isRunning()) {
                     synchronized (SCHEDULE_LOCK) {
                         pendingReschedule = true;
                         pendingRescheduleDelaySeconds = Math.min(pendingRescheduleDelaySeconds, clamped);

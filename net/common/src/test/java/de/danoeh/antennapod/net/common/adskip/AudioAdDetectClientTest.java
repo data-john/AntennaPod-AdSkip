@@ -44,6 +44,7 @@ public class AudioAdDetectClientTest {
         assertEquals(2, requests.size());
         for (Request request : requests) {
             assertEquals("persisted-key", request.header("Idempotency-Key"));
+            assertEquals("close", request.header("Connection"));
             assertEquals("Bearer test-token", request.header("Authorization"));
             assertEquals("/v1/analyses/upload", request.url().encodedPath());
             assertEquals("hash", request.url().queryParameter("expected_sha256"));
