@@ -132,10 +132,19 @@ public final class AdSkipStatusDialog {
                 ? R.string.ad_skip_detail_token_ok : R.string.ad_skip_detail_token_missing));
         sb.append("\n").append(context.getString(R.string.ad_skip_detail_work_state,
                 record.optString("background_work_state", "UNKNOWN")));
-        boolean networkAllowed = NetworkUtils.isEpisodeDownloadAllowed()
-                && (AdSkipPreferences.mobileData(context) || !NetworkUtils.isNetworkRestricted());
-        sb.append("\n").append(context.getString(networkAllowed
-                ? R.string.ad_skip_detail_network_ok : R.string.ad_skip_detail_network_blocked));
+        boolean downloaded = !AdSkipStore.signature(media).isEmpty();
+        boolean uploadAllowed = AdSkipPreferences.mobileData(context) || !NetworkUtils.isNetworkRestricted();
+        int networkLabel;
+        if (downloaded) {
+            networkLabel = uploadAllowed ? R.string.ad_skip_detail_network_ok : R.string.ad_skip_detail_network_blocked;
+        } else if (!uploadAllowed) {
+            networkLabel = R.string.ad_skip_detail_network_blocked;
+        } else if (!NetworkUtils.isEpisodeDownloadAllowed()) {
+            networkLabel = R.string.ad_skip_detail_download_network_blocked;
+        } else {
+            networkLabel = R.string.ad_skip_detail_network_ok;
+        }
+        sb.append("\n").append(context.getString(networkLabel));
         return sb.toString().trim();
     }
 

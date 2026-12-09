@@ -268,12 +268,14 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
     }
 
     private void onNetworkStateChanged(boolean connected) {
-        boolean allowed = connected && AdSkipDownloads.allowed(context);
+        boolean uploadAllowed = connected && AdSkipDownloads.uploadAllowed(context);
+        boolean downloadAllowed = connected && AdSkipDownloads.allowed(context);
+        boolean allowed = uploadAllowed || downloadAllowed;
         final boolean wasConnected = lastNetworkConnected;
         final boolean wasAllowed = lastNetworkAllowed;
         lastNetworkConnected = connected;
         lastNetworkAllowed = allowed;
-        if (connected && !allowed && wasAllowed && NetworkUtils.networkAvailable()) {
+        if (connected && !uploadAllowed && wasAllowed && NetworkUtils.networkAvailable()) {
             AdSkipWorker.stopUpload();
         }
         if ((connected && !wasConnected) || (allowed && !wasAllowed)) {
@@ -364,7 +366,9 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
             return;
         }
         if (AdSkipPreferences.MOBILE_DATA.equals(key) || UserPreferences.PREF_MOBILE_UPDATE.equals(key)) {
-            AdSkipWorker.stopUpload();
+            if (AdSkipPreferences.MOBILE_DATA.equals(key)) {
+                AdSkipWorker.stopUpload();
+            }
             WorkManager.getInstance(context).cancelAllWorkByTag("adSkipDownload");
             SCHEDULER.execute(() -> new AdSkipStore(context).resetBackoffForRetry(0));
             schedule(context, 0, new long[0]);

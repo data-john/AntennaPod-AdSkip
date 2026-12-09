@@ -1075,7 +1075,7 @@
     <string name="ad_skip_automatic">Auto-skip detected ads</string>
     <string name="ad_skip_local_summary">Skip validated ranges in matching downloaded audio. Streaming and Cast are excluded.</string>
     <string name="ad_skip_mobile">Allow analysis over mobile data</string>
-    <string name="ad_skip_mobile_summary">Otherwise, wait for an unmetered network. Existing episode-download restrictions still apply.</string>
+    <string name="ad_skip_mobile_summary">Allow analysis uploads on mobile data. Automatic downloads of missing episodes still follow Downloads → Mobile updates.</string>
     <string name="ad_skip_show_queue_status">Show analysis status in queue</string>
     <string name="ad_skip_show_queue_status_summary">Show a status icon and current analysis stage beside queued episodes.</string>
     <string name="ad_skip_indicator_queued">Ad analysis queued</string>
@@ -1113,7 +1113,8 @@
     <string name="ad_skip_detail_media_changed">The audio file changed while being checked. Waiting for a stable download.</string>
     <string name="ad_skip_detail_disabled">Analysis is disabled. Enable it in playback settings before retrying.</string>
     <string name="ad_skip_detail_network_ok">Network: allowed</string>
-    <string name="ad_skip_detail_network_blocked">Network: blocked — check mobile data settings</string>
+    <string name="ad_skip_detail_network_blocked">Network: blocked — enable mobile data in Ad skipping settings</string>
+    <string name="ad_skip_detail_download_network_blocked">Network: blocked — enable Episode download in Downloads → Mobile updates</string>
     <string name="ad_skip_detail_last_error">Last error: %1$s</string>
     <string name="ad_skip_detail_upload_progress">Upload progress: %1$s / %2$s (%3$d%%)</string>
     <string name="ad_skip_detail_next_retry">Next automatic attempt in %1$s</string>

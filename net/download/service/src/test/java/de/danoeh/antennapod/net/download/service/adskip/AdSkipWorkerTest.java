@@ -294,6 +294,20 @@ public class AdSkipWorkerTest {
     }
 
     @Test
+    public void downloadedEpisodeUploadsOverMobileWhenAdSkipMobileDataEnabled() throws Exception {
+        preferences.when(() -> AdSkipPreferences.mobileData(context)).thenReturn(true);
+        network.when(NetworkUtils::isEpisodeDownloadAllowed).thenReturn(false);
+        network.when(NetworkUtils::isNetworkRestricted).thenReturn(true);
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
+                (client, initialization) -> when(client.upload(eq(file), anyString(), anyString(), any(), any()))
+                        .thenReturn(job("queued")))) {
+            runWorker();
+            assertEquals(1, clients.constructed().size());
+            assertEquals("QUEUED", store.read(20).getString("status"));
+        }
+    }
+
+    @Test
     public void uncertainCancellationRecoversOriginalKeyBeforeCancelling() throws Exception {
         JSONObject record = store.create(media, "https://example.com", "config");
         record.put("admission_uncertain", true).put("sha256", AdSkipStore.sha256(file));

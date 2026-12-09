@@ -28,7 +28,11 @@ final class AdSkipDownloads {
 
     static boolean allowed(Context context) {
         return NetworkUtils.isEpisodeDownloadAllowed()
-                && (AdSkipPreferences.mobileData(context) || !NetworkUtils.isNetworkRestricted());
+                && uploadAllowed(context);
+    }
+
+    static boolean uploadAllowed(Context context) {
+        return AdSkipPreferences.mobileData(context) || !NetworkUtils.isNetworkRestricted();
     }
 
     static boolean reconcile(Context context, AdSkipStore store, List<FeedItem> queue, long[] resume)

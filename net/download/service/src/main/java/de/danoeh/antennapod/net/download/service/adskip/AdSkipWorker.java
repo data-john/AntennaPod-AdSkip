@@ -420,7 +420,7 @@ public class AdSkipWorker extends Worker {
             return 0;
         }
 
-        if (!record.has("job_id") && !AdSkipDownloads.allowed(context)) {
+        if (!record.has("job_id") && !AdSkipDownloads.uploadAllowed(context)) {
             Log.i(TAG, "advance: network not allowed, deferring");
             update(AdSkipState.WAITING_NETWORK);
             return 60;
@@ -560,7 +560,7 @@ public class AdSkipWorker extends Worker {
         uploadingTotalBytes = totalBytes;
         final long[] lastProgressPost = {0L, -1L};
         try {
-            if (!AdSkipDownloads.allowed(context)) {
+            if (!AdSkipDownloads.uploadAllowed(context)) {
                 Log.i(TAG, "advance: network disallowed at upload time, deferring");
                 update(AdSkipState.WAITING_NETWORK);
                 return 60;
