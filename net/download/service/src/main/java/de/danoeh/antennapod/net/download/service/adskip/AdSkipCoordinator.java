@@ -157,8 +157,8 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
                     AdSkipStore store = new AdSkipStore(appContext);
                     for (long id : resume) {
                         JSONObject record = store.read(id);
-                        if (record != null && (record.optBoolean("download_suppressed")
-                                || ("CANCELLED".equals(record.optString("status")) && !record.has("job_id")))) {
+                        if (record != null && !record.optBoolean("user_cancelled")
+                                && record.optBoolean("download_suppressed")) {
                             store.request(id, false);
                         }
                     }
@@ -330,6 +330,14 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
 
     @Subscribe
     public void onQueueChanged(QueueEvent event) {
+        if ((event.action == QueueEvent.Action.REMOVED
+                || event.action == QueueEvent.Action.IRREVERSIBLE_REMOVED
+                || event.action == QueueEvent.Action.DELETED_MEDIA)
+                && event.item != null && event.item.getMedia() != null) {
+            AdSkipWorker.stopUploadFor(event.item.getMedia().getId());
+        } else if (event.action == QueueEvent.Action.CLEARED) {
+            AdSkipWorker.stopUpload();
+        }
         List<FeedItem> additions = new ArrayList<>();
         if (event.action == QueueEvent.Action.ADDED && event.item != null) {
             additions.add(event.item);

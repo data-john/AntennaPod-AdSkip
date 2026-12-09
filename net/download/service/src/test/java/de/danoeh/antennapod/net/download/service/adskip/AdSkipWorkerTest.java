@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -308,26 +309,54 @@ public class AdSkipWorkerTest {
     }
 
     @Test
-    public void uncertainCancellationRecoversOriginalKeyBeforeCancelling() throws Exception {
-        JSONObject record = store.create(media, "https://example.com", "config");
-        record.put("admission_uncertain", true).put("sha256", AdSkipStore.sha256(file));
-        store.save(record, null);
-        store.request(20, true);
-        database.when(DBReader::getQueue).thenReturn(Collections.emptyList());
-        database.when(DBReader::getQueueIDList).thenReturn(new LongList());
-        String key = record.getString("submission_key");
-        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(eq(file), anyString(), eq(key), any(), any()))
-                        .thenReturn(job("queued")))) {
-            runWorker();
-            Mockito.verify(clients.constructed().get(0)).upload(eq(file), anyString(), eq(key), any(), any());
-            assertTrue(store.read(20).getBoolean("cancel_pending"));
-            assertEquals("job", store.read(20).getString("job_id"));
+    public void uncertainCancellationCancelsLocallyWithoutReuploading() throws Exception {
+        File secondFile = File.createTempFile("adskip-next", ".audio", context.getCacheDir());
+        try {
+            Files.write(secondFile.toPath(), new byte[]{2, 4, 6, 8});
+            ShadowMediaMetadataRetriever.addMetadata(secondFile.getAbsolutePath(),
+                    MediaMetadataRetriever.METADATA_KEY_DURATION, "10000");
+            FeedItem secondItem = Mockito.mock(FeedItem.class);
+            FeedMedia secondMedia = Mockito.mock(FeedMedia.class);
+            when(secondItem.getId()).thenReturn(11L);
+            when(secondItem.getMedia()).thenReturn(secondMedia);
+            when(secondMedia.getId()).thenReturn(21L);
+            when(secondMedia.getItem()).thenReturn(secondItem);
+            when(secondMedia.localFileAvailable()).thenReturn(true);
+            when(secondMedia.fileExists()).thenReturn(true);
+            when(secondMedia.getLocalFileUrl()).thenReturn(secondFile.getAbsolutePath());
+            when(secondMedia.getMediaType()).thenReturn(MediaType.AUDIO);
+            database.when(DBReader::getQueue).thenReturn(Arrays.asList(item, secondItem));
+            database.when(DBReader::getQueueIDList).thenReturn(LongList.of(10L, 11L));
+            database.when(() -> DBReader.getFeedMedia(21L)).thenReturn(secondMedia);
+
+            JSONObject record = store.create(media, "https://example.com", "config");
+            record.put("admission_uncertain", true)
+                    .put("status", "UNAVAILABLE")
+                    .put("sha256", AdSkipStore.sha256(file));
+            store.save(record, null);
+            assertFalse(store.cancel(20));
+            JSONObject cancelled = store.read(20);
+            assertEquals("CANCELLED", cancelled.getString("status"));
+            assertFalse(cancelled.optBoolean("admission_uncertain"));
+            assertFalse(cancelled.optBoolean("cancel_pending"));
+            assertTrue(cancelled.optBoolean("user_cancelled"));
+
+            try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
+                    (client, initialization) -> when(client.upload(eq(secondFile), anyString(), anyString(),
+                            any(), any())).thenReturn(job("queued")))) {
+                runWorker();
+                assertEquals(1, clients.constructed().size());
+                Mockito.verify(clients.constructed().get(0), Mockito.never())
+                        .upload(eq(file), anyString(), anyString(), any(), any());
+                assertEquals("QUEUED", store.read(21).getString("status"));
+            }
+        } finally {
+            secondFile.delete();
         }
     }
 
     @Test
-    public void uncertainDeletedUploadIsVisibleAndDoesNotCallClient() throws Exception {
+    public void uncertainDeletedUploadCancelsCleanlyAndDoesNotCallClient() throws Exception {
         JSONObject record = store.create(media, "https://example.com", "config");
         record.put("admission_uncertain", true);
         store.save(record, null);
@@ -336,8 +365,8 @@ public class AdSkipWorkerTest {
         when(media.localFileAvailable()).thenReturn(false);
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class)) {
             runWorker();
-            assertEquals("RECOVERY", store.read(20).getString("status"));
-            assertTrue(store.read(20).getBoolean("admission_uncertain"));
+            assertEquals("CANCELLED", store.read(20).getString("status"));
+            assertFalse(store.read(20).optBoolean("admission_uncertain"));
             assertTrue(clients.constructed().isEmpty());
             runWorker();
             assertTrue(clients.constructed().isEmpty());
@@ -532,20 +561,111 @@ public class AdSkipWorkerTest {
     }
 
     @Test
-    public void uncertainQueueRemovalAutomaticallyRequestsCancellationAndRecovers() throws Exception {
+    public void uncertainQueueRemovalDeletesRecordWithoutReuploading() throws Exception {
         JSONObject record = store.create(media, "https://example.com", "config");
         record.put("admission_uncertain", true).put("sha256", AdSkipStore.sha256(file));
         store.save(record, null);
         database.when(DBReader::getQueue).thenReturn(Collections.emptyList());
         database.when(DBReader::getQueueIDList).thenReturn(new LongList());
-        String key = record.getString("submission_key");
-        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(eq(file), anyString(), eq(key), any(), any()))
-                        .thenReturn(job("queued")))) {
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class)) {
             runWorker();
-            assertTrue(store.read(20).getBoolean("cancel_pending"));
-            assertEquals("job", store.read(20).getString("job_id"));
-            Mockito.verify(clients.constructed().get(0)).upload(eq(file), anyString(), eq(key), any(), any());
+            assertNull(store.read(20));
+            assertTrue(clients.constructed().isEmpty());
+        }
+    }
+
+    @Test
+    public void secondCancelOnCancellingRemoteJobForceCancelsLocally() throws Exception {
+        savedJob("RUNNING");
+        assertTrue(store.cancel(20));
+        assertEquals("CANCELLING", store.read(20).getString("status"));
+        assertTrue(store.read(20).optBoolean("cancel_pending"));
+        assertFalse(store.cancel(20));
+        assertEquals("CANCELLED", store.read(20).getString("status"));
+        assertFalse(store.read(20).optBoolean("cancel_pending"));
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class)) {
+            runWorker();
+            assertTrue(clients.constructed().isEmpty());
+        }
+    }
+
+    @Test
+    public void unreachableRemoteCancelForceCompletesAfterTwoAttempts() throws Exception {
+        savedJob("RUNNING");
+        assertTrue(store.cancel(20));
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
+                (client, initialization) -> when(client.action("job", "cancel"))
+                        .thenThrow(new IOException("Offline")))) {
+            runWorker();
+            assertEquals("CANCELLING", store.read(20).getString("status"));
+            assertTrue(store.read(20).optBoolean("cancel_pending"));
+            JSONObject first = store.read(20);
+            first.put("next_attempt", 0);
+            store.save(first, null);
+            runWorker();
+            assertEquals(2, clients.constructed().size());
+            assertEquals("CANCELLED", store.read(20).getString("status"));
+            assertFalse(store.read(20).optBoolean("cancel_pending"));
+        }
+    }
+
+    @Test
+    public void midUploadTimeoutsStopAfterThreeAttemptsAndHandleHttp408() throws Exception {
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
+                        .thenAnswer(invocation -> {
+                            Runnable started = invocation.getArgument(3);
+                            if (started != null) {
+                                started.run();
+                            }
+                            throw new IOException("timeout");
+                        }))) {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                JSONObject current = store.read(20);
+                if (current != null) {
+                    current.put("next_attempt", 0);
+                    store.save(current, null);
+                }
+                runWorker();
+                assertEquals(attempt < 3 ? "UNAVAILABLE" : "FAILED", store.read(20).getString("status"));
+            }
+            assertEquals(3, clients.constructed().size());
+            assertEquals(0, store.read(20).optLong("next_attempt"));
+        }
+        store.request(20, false);
+        AudioAdDetectClient.ApiException uploadTimeout = apiException(408, 0L);
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
+                        .thenThrow(uploadTimeout))) {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                JSONObject current = store.read(20);
+                current.put("next_attempt", 0);
+                store.save(current, null);
+                runWorker();
+                assertEquals(attempt < 3 ? "UNAVAILABLE" : "FAILED", store.read(20).getString("status"));
+            }
+            assertEquals(3, clients.constructed().size());
+        }
+    }
+
+    @Test
+    public void concurrentCancelDuringUploadCannotBeOverwrittenByNetworkError() throws Exception {
+        try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
+                        .thenAnswer(invocation -> {
+                            Runnable started = invocation.getArgument(3);
+                            if (started != null) {
+                                started.run();
+                            }
+                            store.cancel(20);
+                            throw new IOException("Canceled");
+                        }))) {
+            runWorker();
+            assertEquals(1, clients.constructed().size());
+            JSONObject record = store.read(20);
+            assertEquals("CANCELLED", record.getString("status"));
+            assertTrue(record.optBoolean("user_cancelled"));
+            assertFalse(record.optBoolean("admission_uncertain"));
         }
     }
 

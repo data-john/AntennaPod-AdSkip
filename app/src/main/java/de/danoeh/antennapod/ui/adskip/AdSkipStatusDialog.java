@@ -78,8 +78,13 @@ public final class AdSkipStatusDialog {
     private static void request(Context context, AdSkipStore store, FeedMedia media, boolean cancel) {
         Context appContext = context.getApplicationContext();
         Single.fromCallable(() -> {
-            store.requestForMedia(media, AdSkipPreferences.origin(appContext),
-                    AdSkipPreferences.generation(appContext), cancel);
+            if (cancel) {
+                store.cancel(media.getId());
+                AdSkipWorker.stopUploadFor(media.getId());
+            } else {
+                store.requestForMedia(media, AdSkipPreferences.origin(appContext),
+                        AdSkipPreferences.generation(appContext), false);
+            }
             return true;
         }).subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread()).subscribe(ignored -> {
             EventBus.getDefault().post(new AdSkipEvent(media.getId()));

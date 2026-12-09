@@ -74,6 +74,19 @@ public class AdSkipCoordinatorTest {
             coordinator.onSharedPreferenceChanged(null, AdSkipPreferences.TOKEN_UPDATED);
             await().atMost(10, TimeUnit.SECONDS).until(() ->
                     "WAITING".equals(store.read(20).getString("status")));
+            assertFalse(store.cancel(20));
+            coordinator.onQueueChanged(QueueEvent.setQueue(List.of(item)));
+            coordinator.onQueueChanged(QueueEvent.added(item, 0));
+            JSONObject tokenRecord = store.create(media, AdSkipPreferences.origin(context), "config");
+            tokenRecord.put("media_id", 21L).put("status", "CREDENTIALS");
+            store.save(tokenRecord, null);
+            coordinator.onSharedPreferenceChanged(null, AdSkipPreferences.TOKEN_UPDATED);
+            await().atMost(10, TimeUnit.SECONDS).until(() ->
+                    "WAITING".equals(store.read(21).getString("status")));
+            assertEquals("CANCELLED", store.read(20).getString("status"));
+            assertFalse(store.read(20).optBoolean("retry_pending"));
+            assertTrue(store.read(20).optBoolean("user_cancelled"));
+            store.delete(21);
         } finally {
             EventBus.getDefault().unregister(coordinator);
             EventBus.getDefault().unregister(collector);

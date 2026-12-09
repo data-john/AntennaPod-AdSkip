@@ -138,8 +138,9 @@ public final class AdSkipStore {
                     record.put("next_attempt", 0);
                 }
                 if (current.optBoolean("user_cancelled") && !record.optBoolean("retry_pending")
-                        && !record.has("job_id") && !record.optBoolean("admission_uncertain")) {
+                        && !record.has("job_id")) {
                     record.put("user_cancelled", true);
+                    record.put("admission_uncertain", false);
                     record.put("download_suppressed", true);
                     record.put("status", "CANCELLED");
                 }
@@ -235,17 +236,64 @@ public final class AdSkipStore {
         }
     }
 
-    private void applyRequest(JSONObject record, boolean cancel) throws JSONException {
-        if (cancel) {
+    public boolean cancel(long mediaId) throws IOException, JSONException {
+        synchronized (AdSkipStore.class) {
+            JSONObject record;
+            try {
+                record = read(mediaId);
+            } catch (IOException | JSONException e) {
+                delete(mediaId);
+                return false;
+            }
+            if (record == null) {
+                return false;
+            }
+            String status = record.optString("status");
+            if ("READY".equals(status) || "EMPTY".equals(status) || "DEGRADED".equals(status)) {
+                return false;
+            }
+            boolean hasRemoteJob = record.has("job_id") && !"CANCELLING".equals(status)
+                    && !"CANCELLED".equals(status) && !"FAILED".equals(status)
+                    && !"INTERRUPTED".equals(status) && !"EXPIRED".equals(status);
+            if (!hasRemoteJob) {
+                record.put("generation", UUID.randomUUID().toString())
+                        .put("status", "CANCELLED")
+                        .put("cancel_pending", false)
+                        .put("retry_pending", false)
+                        .put("admission_uncertain", false)
+                        .put("user_cancelled", true)
+                        .put("download_suppressed", true)
+                        .put("next_attempt", 0)
+                        .put("network_attempts", 0);
+                record.remove("last_error");
+                record.remove("http_status");
+                save(record, null);
+                return false;
+            }
             record.put("cancel_pending", true)
                     .put("retry_pending", false)
                     .put("user_cancelled", true)
+                    .put("status", "CANCELLING")
                     .put("next_attempt", 0)
                     .put("network_attempts", 0);
-            if (!record.has("job_id") && !record.optBoolean("admission_uncertain")) {
-                record.put("download_suppressed", true)
+            save(record, null);
+            return true;
+        }
+    }
+
+    private void applyRequest(JSONObject record, boolean cancel) throws JSONException {
+        if (cancel) {
+            record.put("retry_pending", false)
+                    .put("user_cancelled", true)
+                    .put("next_attempt", 0)
+                    .put("network_attempts", 0);
+            if (!record.has("job_id")) {
+                record.put("cancel_pending", true)
+                        .put("admission_uncertain", false)
+                        .put("download_suppressed", true)
                         .put("status", "CANCELLED");
             } else {
+                record.put("cancel_pending", true);
                 String status = record.optString("status");
                 if (!"CANCELLED".equals(status) && !"READY".equals(status)
                         && !"EMPTY".equals(status) && !"DEGRADED".equals(status)) {

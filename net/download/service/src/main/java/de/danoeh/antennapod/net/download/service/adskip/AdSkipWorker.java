@@ -38,6 +38,8 @@ public class AdSkipWorker extends Worker {
     private static final long MAX_UNAVAILABLE_BACKOFF_SECONDS = 900L;
     private static final long MAX_RETRY_AFTER_SECONDS = 3600L;
     private static final int MAX_SERVER_ERROR_ATTEMPTS = 5;
+    private static final int MAX_UPLOAD_TRANSFER_ATTEMPTS = 3;
+    private static final int MAX_CANCEL_ATTEMPTS = 2;
 
     private static volatile AudioAdDetectClient uploading;
     private static volatile long uploadingMediaId = -1;
@@ -47,6 +49,7 @@ public class AdSkipWorker extends Worker {
     private final AdSkipStore store;
     private JSONObject record;
     private FeedMedia media;
+    private boolean uploadTransferredBytes;
 
     private static final class Selection {
         final JSONObject record;
@@ -76,6 +79,7 @@ public class AdSkipWorker extends Worker {
         for (int step = 0; step < MAX_STEPS && !isStopped(); step++) {
             record = null;
             media = null;
+            uploadTransferredBytes = false;
             long stepDelay = -1;
             try {
                 List<FeedItem> queue = DBReader.getQueue();
@@ -124,7 +128,8 @@ public class AdSkipWorker extends Worker {
                 updateWithError(AdSkipState.INVALID, sanitizeError(e.getMessage()), 0);
             } catch (IOException e) {
                 Log.w(TAG, "Network error", e);
-                stepDelay = unavailable(0, sanitizeError(e.getMessage()), false);
+                stepDelay = unavailable(0, sanitizeError(e.getMessage()),
+                        uploadTransferredBytes, MAX_UPLOAD_TRANSFER_ATTEMPTS);
                 if (stepDelay > 0) {
                     nextDelay = mergeDelay(nextDelay, stepDelay);
                     break;
@@ -136,7 +141,7 @@ public class AdSkipWorker extends Worker {
             }
         }
         if (isStopped()) {
-            if (record != null && "UPLOADING".equals(record.optString("status"))) {
+            if (record != null && "UPLOADING".equals(record.optString("status")) && !isRecordSuperseded()) {
                 update(AdSkipState.WAITING);
             }
             return Result.retry();
@@ -168,7 +173,7 @@ public class AdSkipWorker extends Worker {
             if (saved == null) {
                 continue;
             }
-            boolean hasRemote = saved.has("job_id") || saved.optBoolean("admission_uncertain");
+            boolean hasRemote = saved.has("job_id");
             if (candidate == null && !hasRemote) {
                 store.delete(id);
                 continue;
@@ -194,7 +199,16 @@ public class AdSkipWorker extends Worker {
                 continue;
             }
             if (changed && !savedSig.isEmpty()) {
-                store.delete(id);
+                if (queuedIds.contains(id) && saved.optBoolean("user_cancelled")) {
+                    saved.put("signature", currentSig)
+                            .put("admission_uncertain", false)
+                            .put("cancel_pending", false)
+                            .put("download_suppressed", true)
+                            .put("status", "CANCELLED");
+                    store.save(saved, saved.getString("generation"));
+                } else {
+                    store.delete(id);
+                }
                 EventBus.getDefault().post(new AdSkipEvent(id));
                 continue;
             }
@@ -260,7 +274,7 @@ public class AdSkipWorker extends Worker {
                 continue;
             }
             String status = saved.optString("status");
-            boolean hasRemote = saved.has("job_id") || saved.optBoolean("admission_uncertain");
+            boolean hasRemote = saved.has("job_id");
             boolean isTerminal = terminal(status);
             long waitSec = waitSeconds(saved, now);
 
@@ -297,7 +311,7 @@ public class AdSkipWorker extends Worker {
                 FeedMedia candidate = DBReader.getFeedMedia(id);
                 boolean hasLocalAudio = candidate != null && candidate.getMediaType() == MediaType.AUDIO
                         && !AdSkipStore.signature(candidate).isEmpty();
-                if (hasLocalAudio || saved.has("job_id") || saved.optBoolean("admission_uncertain")) {
+                if (hasLocalAudio || hasRemote) {
                     long priorityAt = saved.optLong("priority_at", 0);
                     if (waitSec == 0 && priorityAt > bestPriorityAt) {
                         bestPriorityAt = priorityAt;
@@ -388,10 +402,8 @@ public class AdSkipWorker extends Worker {
             return 0;
         }
 
-        if (record.optBoolean("cancel_pending") && !record.has("job_id")
-                && !record.optBoolean("admission_uncertain")) {
-            store.consumeRequest(record, "cancel_pending");
-            update(AdSkipState.CANCELLED);
+        if (record.optBoolean("cancel_pending") && !record.has("job_id")) {
+            forceCancelLocally();
             return 0;
         }
 
@@ -554,10 +566,10 @@ public class AdSkipWorker extends Worker {
         long mediaId = record.optLong("media_id", -1);
         final long totalBytes = file.length();
         update(AdSkipState.UPLOADING);
-        uploading = client;
         uploadingMediaId = mediaId;
         uploadingBytesSent = 0;
         uploadingTotalBytes = totalBytes;
+        uploading = client;
         final long[] lastProgressPost = {0L, -1L};
         try {
             if (!AdSkipDownloads.uploadAllowed(context)) {
@@ -567,6 +579,7 @@ public class AdSkipWorker extends Worker {
             }
             Log.i(TAG, "advance: uploading " + totalBytes + " bytes to " + record.optString("origin"));
             accept(client.upload(file, hash, record.getString("submission_key"), () -> {
+                uploadTransferredBytes = true;
                 try {
                     record.put("admission_uncertain", true);
                     persist();
@@ -574,6 +587,9 @@ public class AdSkipWorker extends Worker {
                     Log.w(TAG, "Failed to persist admission uncertainty", e);
                 }
             }, (bytesSent, total) -> {
+                if (bytesSent > 0) {
+                    uploadTransferredBytes = true;
+                }
                 uploadingBytesSent = bytesSent;
                 uploadingTotalBytes = total;
                 long now = System.currentTimeMillis();
@@ -653,14 +669,26 @@ public class AdSkipWorker extends Worker {
             return 0;
         }
         if (e.code == 404 || e.code == 410) {
+            if (record != null && record.optBoolean("cancel_pending")) {
+                forceCancelLocally();
+                return 0;
+            }
             updateWithError(AdSkipState.EXPIRED, "HTTP " + e.code, e.code);
             return 0;
         }
-        if (e.code == 429 || e.code == 502 || e.code == 503 || e.code == 504) {
-            return unavailable(e.retryAfterSeconds, "HTTP " + e.code, false);
+        if (e.code == 408) {
+            return unavailable(e.retryAfterSeconds, "HTTP 408 (upload timeout)",
+                    true, MAX_UPLOAD_TRANSFER_ATTEMPTS);
+        }
+        if (e.code == 429) {
+            return unavailable(e.retryAfterSeconds, "HTTP 429", false, MAX_SERVER_ERROR_ATTEMPTS);
+        }
+        if (e.code == 502 || e.code == 503 || e.code == 504) {
+            return unavailable(e.retryAfterSeconds, "HTTP " + e.code,
+                    uploadTransferredBytes, MAX_UPLOAD_TRANSFER_ATTEMPTS);
         }
         if (e.code >= 500) {
-            return unavailable(e.retryAfterSeconds, "HTTP " + e.code, true);
+            return unavailable(e.retryAfterSeconds, "HTTP " + e.code, true, MAX_SERVER_ERROR_ATTEMPTS);
         }
         updateWithError(AdSkipState.INVALID, "HTTP " + e.code, e.code);
         return 0;
@@ -707,11 +735,45 @@ public class AdSkipWorker extends Worker {
     }
 
     private void persist() throws JSONException, IOException {
-        if (!current() && (record.has("job_id") || record.optBoolean("admission_uncertain"))) {
+        if (!current() && record.has("job_id") && !terminal(record.optString("status"))) {
             record.remove("result");
             record.put("local_invalid", true).put("cancel_pending", true);
         }
         store.save(record, record.getString("generation"));
+    }
+
+    private boolean isRecordSuperseded() {
+        if (record == null) {
+            return true;
+        }
+        try {
+            JSONObject latest = store.read(record.getLong("media_id"));
+            if (latest == null) {
+                return true;
+            }
+            return !latest.getString("generation").equals(record.getString("generation"));
+        } catch (IOException | JSONException e) {
+            return false;
+        }
+    }
+
+    private void forceCancelLocally() {
+        if (record == null) {
+            return;
+        }
+        try {
+            record.put("admission_uncertain", false)
+                    .put("user_cancelled", true)
+                    .put("download_suppressed", true)
+                    .put("next_attempt", 0)
+                    .put("network_attempts", 0);
+            record.remove("last_error");
+            record.remove("http_status");
+            store.consumeRequest(record, "cancel_pending");
+            update(AdSkipState.CANCELLED);
+        } catch (IOException | JSONException expected) {
+            return;
+        }
     }
 
     private void update(AdSkipState state) {
@@ -737,15 +799,26 @@ public class AdSkipWorker extends Worker {
         }
     }
 
-    private long unavailable(long retryAfter, String error, boolean failAfterMaxAttempts) {
-        if (record == null || isStopped()) {
+    private long unavailable(long retryAfter, String error, boolean failAfterMaxAttempts, int maxAttempts) {
+        if (record == null || isStopped() || isRecordSuperseded()) {
             return 0;
         }
         try {
             int attempts = record.optInt("network_attempts") + 1;
+            if (record.optBoolean("cancel_pending")) {
+                if (attempts >= MAX_CANCEL_ATTEMPTS) {
+                    forceCancelLocally();
+                    return 0;
+                }
+                long delay = Math.max(Math.min(MAX_RETRY_AFTER_SECONDS, retryAfter), 15L);
+                record.put("network_attempts", attempts)
+                        .put("next_attempt", System.currentTimeMillis() + delay * 1000L);
+                updateWithError(AdSkipState.CANCELLING, error, 0);
+                return delay;
+            }
             long backoff = Math.min(MAX_UNAVAILABLE_BACKOFF_SECONDS, 15L << Math.min(attempts - 1, 6));
             long delay = Math.max(Math.min(MAX_RETRY_AFTER_SECONDS, retryAfter), backoff);
-            boolean giveUp = failAfterMaxAttempts && attempts >= MAX_SERVER_ERROR_ATTEMPTS;
+            boolean giveUp = failAfterMaxAttempts && attempts >= maxAttempts;
             record.put("network_attempts", attempts)
                     .put("next_attempt", giveUp ? 0 : System.currentTimeMillis() + delay * 1000L);
             updateWithError(giveUp ? AdSkipState.FAILED : AdSkipState.UNAVAILABLE, error, 0);
@@ -821,6 +894,13 @@ public class AdSkipWorker extends Worker {
     static void stopUpload() {
         AudioAdDetectClient active = uploading;
         if (active != null) {
+            active.cancel();
+        }
+    }
+
+    public static void stopUploadFor(long mediaId) {
+        AudioAdDetectClient active = uploading;
+        if (active != null && uploadingMediaId == mediaId) {
             active.cancel();
         }
     }

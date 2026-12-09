@@ -53,9 +53,9 @@ public final class AudioAdDetectClient {
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
                 .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
-                .callTimeout(118, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .callTimeout(590, TimeUnit.SECONDS)
                 .build();
         controlClient = baseClient.newBuilder()
                 .followRedirects(false)
@@ -112,13 +112,20 @@ public final class AudioAdDetectClient {
                 try (FileInputStream stream = new FileInputStream(file)) {
                     byte[] buffer = new byte[65536];
                     int count;
+                    long sinceFlush = 0;
                     while ((count = stream.read(buffer)) != -1) {
                         sink.write(buffer, 0, count);
                         sent += count;
+                        sinceFlush += count;
+                        if (sinceFlush >= 262144) {
+                            sink.flush();
+                            sinceFlush = 0;
+                        }
                         if (progressListener != null) {
                             progressListener.onProgress(sent, totalBytes);
                         }
                     }
+                    sink.flush();
                 }
             }
         };
