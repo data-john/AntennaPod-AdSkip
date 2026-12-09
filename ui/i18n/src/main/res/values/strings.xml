@@ -1083,6 +1083,7 @@
     <string name="ad_skip_indicator_unavailable">Ad analysis · Service unreachable</string>
     <string name="ad_skip_indicator_cancelled">Ad analysis cancelled</string>
     <string name="ad_skip_indicator_progress">Ad analysis · %1$s</string>
+    <string name="ad_skip_indicator_upload_progress">Ad analysis · Uploading (%1$d%%)</string>
     <string name="ad_skip_indicator_failed">Ad analysis failed</string>
     <string name="ad_skip_indicator_complete">Ad analysis complete</string>
     <string name="ad_skip_indicator_outdated">Analysis no longer matches this audio</string>
@@ -1114,6 +1115,7 @@
     <string name="ad_skip_detail_network_ok">Network: allowed</string>
     <string name="ad_skip_detail_network_blocked">Network: blocked — check mobile data settings</string>
     <string name="ad_skip_detail_last_error">Last error: %1$s</string>
+    <string name="ad_skip_detail_upload_progress">Upload progress: %1$s / %2$s (%3$d%%)</string>
     <string name="ad_skip_detail_next_retry">Next automatic attempt in %1$s</string>
     <string name="ad_skip_detail_ranges">Detected ad sections: %1$d</string>
     <string name="ad_skip_uploading">Uploading the downloaded audio file.</string>

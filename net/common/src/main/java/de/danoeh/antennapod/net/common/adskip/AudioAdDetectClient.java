@@ -11,17 +11,20 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 import okio.BufferedSink;
-import okio.Okio;
-import okio.Source;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 public final class AudioAdDetectClient {
+    public interface UploadProgressListener {
+        void onProgress(long bytesSent, long totalBytes);
+    }
+
     public static final class ApiException extends IOException {
         public final int code;
         public final long retryAfterSeconds;
@@ -50,9 +53,9 @@ public final class AudioAdDetectClient {
                 .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
                 .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(110, TimeUnit.SECONDS)
-                .writeTimeout(110, TimeUnit.SECONDS)
-                .callTimeout(115, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .callTimeout(118, TimeUnit.SECONDS)
                 .build();
         controlClient = baseClient.newBuilder()
                 .followRedirects(false)
@@ -68,14 +71,20 @@ public final class AudioAdDetectClient {
     }
 
     public JSONObject upload(File file, String sha256, String key) throws IOException, JSONException {
-        return upload(file, sha256, key, null);
+        return upload(file, sha256, key, null, null);
     }
 
     public JSONObject upload(File file, String sha256, String key, @Nullable Runnable onTransferStarted)
             throws IOException, JSONException {
+        return upload(file, sha256, key, onTransferStarted, null);
+    }
+
+    public JSONObject upload(File file, String sha256, String key, @Nullable Runnable onTransferStarted,
+            @Nullable UploadProgressListener progressListener) throws IOException, JSONException {
         HttpUrl url = route(null, null).newBuilder().addPathSegment("upload")
                 .addQueryParameter("expected_sha256", sha256).build();
         MediaType contentType = MediaType.get("application/octet-stream");
+        long totalBytes = file.length();
         RequestBody body = new RequestBody() {
             private boolean notified;
 
@@ -87,7 +96,7 @@ public final class AudioAdDetectClient {
 
             @Override
             public long contentLength() {
-                return file.length();
+                return totalBytes;
             }
 
             @Override
@@ -96,8 +105,20 @@ public final class AudioAdDetectClient {
                     notified = true;
                     onTransferStarted.run();
                 }
-                try (Source source = Okio.source(file)) {
-                    sink.writeAll(source);
+                long sent = 0;
+                if (progressListener != null) {
+                    progressListener.onProgress(0, totalBytes);
+                }
+                try (FileInputStream stream = new FileInputStream(file)) {
+                    byte[] buffer = new byte[65536];
+                    int count;
+                    while ((count = stream.read(buffer)) != -1) {
+                        sink.write(buffer, 0, count);
+                        sent += count;
+                        if (progressListener != null) {
+                            progressListener.onProgress(sent, totalBytes);
+                        }
+                    }
                 }
             }
         };

@@ -26,6 +26,7 @@ import de.danoeh.antennapod.event.FeedItemEvent;
 import de.danoeh.antennapod.event.QueueEvent;
 import de.danoeh.antennapod.event.adskip.AdSkipEvent;
 import de.danoeh.antennapod.model.feed.FeedItem;
+import de.danoeh.antennapod.net.common.NetworkUtils;
 import de.danoeh.antennapod.storage.database.adskip.AdSkipStore;
 import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import de.danoeh.antennapod.storage.preferences.UserPreferences;
@@ -256,7 +257,6 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
             public void onLost(@NonNull Network network) {
                 lastNetworkConnected = false;
                 lastNetworkAllowed = false;
-                AdSkipWorker.stopUpload();
             }
         };
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -273,7 +273,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
         final boolean wasAllowed = lastNetworkAllowed;
         lastNetworkConnected = connected;
         lastNetworkAllowed = allowed;
-        if (!allowed && wasAllowed) {
+        if (connected && !allowed && wasAllowed && NetworkUtils.networkAvailable()) {
             AdSkipWorker.stopUpload();
         }
         if ((connected && !wasConnected) || (allowed && !wasAllowed)) {

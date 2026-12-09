@@ -57,6 +57,14 @@ public final class AdSkipQueueStatus {
         return "WAITING_DOWNLOAD".equals(state);
     }
 
+    public boolean isUploading() {
+        return "UPLOADING".equals(state);
+    }
+
+    public static AdSkipQueueStatus queued() {
+        return new AdSkipQueueStatus(Kind.QUEUED, "WAITING", 0, R.string.ad_skip_indicator_queued);
+    }
+
     public static AdSkipQueueStatus sourceProgress() {
         return new AdSkipQueueStatus(Kind.IN_PROGRESS, "SOURCE", R.string.ad_skip_stage_source, 0);
     }

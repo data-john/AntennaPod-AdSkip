@@ -9,6 +9,7 @@ import de.danoeh.antennapod.model.adskip.AdSkipState;
 import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.net.common.NetworkUtils;
 import de.danoeh.antennapod.net.download.service.adskip.AdSkipCoordinator;
+import de.danoeh.antennapod.net.download.service.adskip.AdSkipWorker;
 import de.danoeh.antennapod.storage.database.adskip.AdSkipStore;
 import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
@@ -36,6 +37,9 @@ public final class AdSkipStatusDialog {
             if (record == null) {
                 record = new JSONObject().put("status", "WAITING");
             }
+            if ("UPLOADING".equals(record.optString("status")) && !AdSkipWorker.isUploading(media.getId())) {
+                record.put("status", "WAITING");
+            }
             return record.put("background_work_state", AdSkipCoordinator.workState(context));
         }).subscribeOn(Schedulers.io()).observeOn(AndroidSchedulers.mainThread()).subscribe(record -> {
             int message = record.optBoolean("corrupt_record") ? R.string.ad_skip_corrupt_record
@@ -45,7 +49,7 @@ public final class AdSkipStatusDialog {
             if (!stage.trim().isEmpty() && !"null".equals(stage) && stage.matches("[a-zA-Z0-9_ -]{1,80}")) {
                 text = context.getString(R.string.ad_skip_status_stage, text, stage);
             }
-            String detail = detail(context, record);
+            String detail = detail(context, media, record);
             if (detail != null && !detail.isEmpty()) {
                 text = text + "\n\n" + detail;
             }
@@ -84,8 +88,8 @@ public final class AdSkipStatusDialog {
         }, error -> Toast.makeText(context, R.string.ad_skip_invalid, Toast.LENGTH_LONG).show());
     }
 
-    private static String detail(Context context, JSONObject record) {
-        String status = record.optString("status");
+    private static String detail(Context context, FeedMedia media, JSONObject record) {
+        final String status = record.optString("status");
         StringBuilder sb = new StringBuilder();
         if (record.has("result")) {
             JSONObject result = record.optJSONObject("result");
@@ -94,6 +98,17 @@ public final class AdSkipStatusDialog {
                 sb.append(context.getString(R.string.ad_skip_detail_ranges, ranges.length()));
             }
             return sb.toString().trim();
+        }
+        if (AdSkipWorker.isUploading(media.getId())) {
+            int percent = AdSkipWorker.uploadPercent(media.getId());
+            if (percent >= 0) {
+                String sent = String.format(Locale.US, "%.1f MB",
+                        AdSkipWorker.uploadBytesSent(media.getId()) / (1024.0 * 1024.0));
+                String total = String.format(Locale.US, "%.1f MB",
+                        AdSkipWorker.uploadTotalBytes(media.getId()) / (1024.0 * 1024.0));
+                sb.append(context.getString(R.string.ad_skip_detail_upload_progress, sent, total, percent))
+                        .append("\n");
+            }
         }
         String lastError = record.optString("last_error", "");
         if (!lastError.isEmpty()) {

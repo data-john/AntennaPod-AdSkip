@@ -112,7 +112,7 @@ public class AdSkipWorkerTest {
     @Test
     public void lostAdmissionMidUploadRecoversSameKeyThenPollsPersistedJob() throws Exception {
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any()))
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
                         .thenAnswer(invocation -> {
                             Runnable started = invocation.getArgument(3);
                             if (started != null) {
@@ -132,10 +132,10 @@ public class AdSkipWorkerTest {
         JSONObject retry = store.read(20);
         String key = retry.getString("submission_key");
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(eq(file), anyString(), eq(key), any()))
+                (client, initialization) -> when(client.upload(eq(file), anyString(), eq(key), any(), any()))
                         .thenReturn(job("queued")))) {
             runWorker();
-            Mockito.verify(clients.constructed().get(0)).upload(eq(file), anyString(), eq(key), any());
+            Mockito.verify(clients.constructed().get(0)).upload(eq(file), anyString(), eq(key), any(), any());
             assertEquals("job", new AdSkipStore(context).read(20).getString("job_id"));
             assertFalse(store.read(20).getBoolean("admission_uncertain"));
         }
@@ -145,7 +145,7 @@ public class AdSkipWorkerTest {
             runWorker();
             Mockito.verify(clients.constructed().get(0)).status("job");
             Mockito.verify(clients.constructed().get(0), Mockito.never())
-                    .upload(any(), anyString(), anyString(), any());
+                    .upload(any(), anyString(), anyString(), any(), any());
             assertEquals("RUNNING", store.read(20).getString("status"));
         }
     }
@@ -153,7 +153,7 @@ public class AdSkipWorkerTest {
     @Test
     public void connectFailureBeforeTransferDoesNotCreateUncertainAdmission() throws Exception {
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any()))
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
                         .thenThrow(new IOException("Connection refused")))) {
             runWorker();
             assertEquals(1, clients.constructed().size());
@@ -194,7 +194,7 @@ public class AdSkipWorkerTest {
             runWorker();
             assertFalse(store.read(20).optBoolean("admission_uncertain"));
             Mockito.verify(clients.constructed().get(0), Mockito.never())
-                    .upload(any(), anyString(), anyString(), any());
+                    .upload(any(), anyString(), anyString(), any(), any());
         }
     }
 
@@ -252,7 +252,8 @@ public class AdSkipWorkerTest {
             store.save(failedFirst, null);
 
             try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                    (client, initialization) -> when(client.upload(eq(secondFile), anyString(), anyString(), any()))
+                    (client, initialization) -> when(client.upload(eq(secondFile), anyString(), anyString(), any(),
+                            any()))
                             .thenReturn(job("queued")))) {
                 runWorker();
                 assertEquals(1, clients.constructed().size());
@@ -302,10 +303,10 @@ public class AdSkipWorkerTest {
         database.when(DBReader::getQueueIDList).thenReturn(new LongList());
         String key = record.getString("submission_key");
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(eq(file), anyString(), eq(key), any()))
+                (client, initialization) -> when(client.upload(eq(file), anyString(), eq(key), any(), any()))
                         .thenReturn(job("queued")))) {
             runWorker();
-            Mockito.verify(clients.constructed().get(0)).upload(eq(file), anyString(), eq(key), any());
+            Mockito.verify(clients.constructed().get(0)).upload(eq(file), anyString(), eq(key), any(), any());
             assertTrue(store.read(20).getBoolean("cancel_pending"));
             assertEquals("job", store.read(20).getString("job_id"));
         }
@@ -372,7 +373,7 @@ public class AdSkipWorkerTest {
             assertEquals(result.toString(), store.read(20).getJSONObject("result").toString());
             assertFalse(store.read(20).optBoolean("cancel_pending"));
             Mockito.verify(clients.constructed().get(0), Mockito.never())
-                    .upload(any(), anyString(), anyString(), any());
+                    .upload(any(), anyString(), anyString(), any(), any());
         }
     }
 
@@ -386,7 +387,7 @@ public class AdSkipWorkerTest {
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
                 (client, initialization) -> {
                     when(client.action("job", "retry")).thenThrow(conflict);
-                    when(client.upload(eq(file), anyString(), anyString(), any())).thenReturn(job("queued"));
+                    when(client.upload(eq(file), anyString(), anyString(), any(), any())).thenReturn(job("queued"));
                 })) {
             runWorker();
             assertEquals(1, clients.constructed().size());
@@ -406,7 +407,7 @@ public class AdSkipWorkerTest {
         assertEquals("CONFIGURATION", store.read(20).getString("status"));
         store.request(20, false);
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(eq(file), anyString(), anyString(), any()))
+                (client, initialization) -> when(client.upload(eq(file), anyString(), anyString(), any(), any()))
                         .thenReturn(job("queued")))) {
             runWorker();
             assertEquals(1, clients.constructed().size());
@@ -461,7 +462,7 @@ public class AdSkipWorkerTest {
         store.save(store.create(media, "https://example.com", "config"), null);
         Files.write(new File(context.getFilesDir(), "ad-skip/20.json").toPath(), new byte[]{1});
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any()))
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
                         .thenReturn(job("queued")))) {
             runWorker();
             assertEquals("INVALID", store.read(20).getString("status"));
@@ -476,7 +477,7 @@ public class AdSkipWorkerTest {
     public void stoppedUploadPreservesUncertainAdmissionAndRequestsWorkManagerRetry() throws Exception {
         AtomicReference<AdSkipWorker> running = new AtomicReference<>();
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any()))
+                (client, initialization) -> when(client.upload(any(), anyString(), anyString(), any(), any()))
                         .thenAnswer(invocation -> {
                             Runnable started = invocation.getArgument(3);
                             if (started != null) {
@@ -490,6 +491,7 @@ public class AdSkipWorkerTest {
             running.set(new AdSkipWorker(context, parameters));
             ListenableWorker.Result result = running.get().doWork();
             assertEquals(ListenableWorker.Result.retry(), result);
+            assertEquals("WAITING", store.read(20).getString("status"));
             assertTrue(store.read(20).getBoolean("admission_uncertain"));
             assertFalse(store.read(20).has("job_id"));
             Mockito.verify(clients.constructed().get(0)).cancel();
@@ -505,7 +507,7 @@ public class AdSkipWorkerTest {
         store.save(record, null);
         when(media.localFileAvailable()).thenReturn(true);
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(eq(file), anyString(), anyString(), any()))
+                (client, initialization) -> when(client.upload(eq(file), anyString(), anyString(), any(), any()))
                         .thenReturn(job("queued")))) {
             runWorker();
             assertEquals(AdSkipStore.signature(media), store.read(20).getString("signature"));
@@ -524,12 +526,12 @@ public class AdSkipWorkerTest {
         database.when(DBReader::getQueueIDList).thenReturn(new LongList());
         String key = record.getString("submission_key");
         try (MockedConstruction<AudioAdDetectClient> clients = Mockito.mockConstruction(AudioAdDetectClient.class,
-                (client, initialization) -> when(client.upload(eq(file), anyString(), eq(key), any()))
+                (client, initialization) -> when(client.upload(eq(file), anyString(), eq(key), any(), any()))
                         .thenReturn(job("queued")))) {
             runWorker();
             assertTrue(store.read(20).getBoolean("cancel_pending"));
             assertEquals("job", store.read(20).getString("job_id"));
-            Mockito.verify(clients.constructed().get(0)).upload(eq(file), anyString(), eq(key), any());
+            Mockito.verify(clients.constructed().get(0)).upload(eq(file), anyString(), eq(key), any(), any());
         }
     }
 

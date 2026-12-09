@@ -40,6 +40,9 @@ public class AdSkipWorker extends Worker {
     private static final int MAX_SERVER_ERROR_ATTEMPTS = 5;
 
     private static volatile AudioAdDetectClient uploading;
+    private static volatile long uploadingMediaId = -1;
+    private static volatile long uploadingBytesSent;
+    private static volatile long uploadingTotalBytes;
     private volatile AudioAdDetectClient client;
     private final AdSkipStore store;
     private JSONObject record;
@@ -133,6 +136,9 @@ public class AdSkipWorker extends Worker {
             }
         }
         if (isStopped()) {
+            if (record != null && "UPLOADING".equals(record.optString("status"))) {
+                update(AdSkipState.WAITING);
+            }
             return Result.retry();
         }
         long finalDelay = mergeDelay(nextDelay, downloadsPending ? 60L : -1L);
@@ -200,6 +206,11 @@ public class AdSkipWorker extends Worker {
                     saved.put("status", "WAITING");
                     saved.remove("last_error");
                 }
+                store.save(saved, saved.getString("generation"));
+                EventBus.getDefault().post(new AdSkipEvent(id));
+            }
+            if ("UPLOADING".equals(saved.optString("status")) && !isUploading(id)) {
+                saved.put("status", "WAITING");
                 store.save(saved, saved.getString("generation"));
                 EventBus.getDefault().post(new AdSkipEvent(id));
             }
@@ -540,15 +551,21 @@ public class AdSkipWorker extends Worker {
             Log.i(TAG, "advance: stopped or no longer queued/enabled, skipping upload");
             return 0;
         }
+        long mediaId = record.optLong("media_id", -1);
+        final long totalBytes = file.length();
         update(AdSkipState.UPLOADING);
         uploading = client;
+        uploadingMediaId = mediaId;
+        uploadingBytesSent = 0;
+        uploadingTotalBytes = totalBytes;
+        final long[] lastProgressPost = {0L, -1L};
         try {
             if (!AdSkipDownloads.allowed(context)) {
                 Log.i(TAG, "advance: network disallowed at upload time, deferring");
                 update(AdSkipState.WAITING_NETWORK);
                 return 60;
             }
-            Log.i(TAG, "advance: uploading " + file.length() + " bytes to " + record.optString("origin"));
+            Log.i(TAG, "advance: uploading " + totalBytes + " bytes to " + record.optString("origin"));
             accept(client.upload(file, hash, record.getString("submission_key"), () -> {
                 try {
                     record.put("admission_uncertain", true);
@@ -556,10 +573,30 @@ public class AdSkipWorker extends Worker {
                 } catch (IOException | JSONException e) {
                     Log.w(TAG, "Failed to persist admission uncertainty", e);
                 }
+            }, (bytesSent, total) -> {
+                uploadingBytesSent = bytesSent;
+                uploadingTotalBytes = total;
+                long now = System.currentTimeMillis();
+                int percent = total > 0 ? (int) Math.min(100, (bytesSent * 100L) / total) : 0;
+                if (percent != lastProgressPost[1] && (now - lastProgressPost[0] >= 1000L || percent == 100)) {
+                    lastProgressPost[0] = now;
+                    lastProgressPost[1] = percent;
+                    EventBus.getDefault().post(new AdSkipEvent(mediaId));
+                }
             }));
             return Long.MIN_VALUE;
+        } catch (IOException e) {
+            if (uploadingBytesSent > 0 && uploadingTotalBytes > 0) {
+                throw new IOException(sanitizeError(e.getMessage()) + " ("
+                        + formatMegabytes(uploadingBytesSent) + " / "
+                        + formatMegabytes(uploadingTotalBytes) + ")", e);
+            }
+            throw e;
         } finally {
             uploading = null;
+            uploadingMediaId = -1;
+            uploadingBytesSent = 0;
+            uploadingTotalBytes = 0;
         }
     }
 
@@ -756,6 +793,29 @@ public class AdSkipWorker extends Worker {
     private static boolean terminal(String status) {
         return Arrays.asList("READY", "EMPTY", "DEGRADED", "FAILED", "INTERRUPTED", "CANCELLED",
                 "INVALID", "UNSUPPORTED", "EXPIRED", "CREDENTIALS", "CONFIGURATION", "RECOVERY").contains(status);
+    }
+
+    public static boolean isUploading(long mediaId) {
+        return uploading != null && uploadingMediaId == mediaId;
+    }
+
+    public static int uploadPercent(long mediaId) {
+        if (!isUploading(mediaId) || uploadingTotalBytes <= 0) {
+            return -1;
+        }
+        return (int) Math.min(100, (uploadingBytesSent * 100L) / uploadingTotalBytes);
+    }
+
+    public static long uploadBytesSent(long mediaId) {
+        return isUploading(mediaId) ? uploadingBytesSent : 0;
+    }
+
+    public static long uploadTotalBytes(long mediaId) {
+        return isUploading(mediaId) ? uploadingTotalBytes : 0;
+    }
+
+    private static String formatMegabytes(long bytes) {
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     static void stopUpload() {

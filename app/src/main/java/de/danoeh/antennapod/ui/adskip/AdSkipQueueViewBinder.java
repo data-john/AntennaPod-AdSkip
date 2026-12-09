@@ -4,8 +4,10 @@ import android.content.Context;
 import android.util.Log;
 import android.view.View;
 import androidx.core.util.Consumer;
+import de.danoeh.antennapod.R;
 import de.danoeh.antennapod.model.feed.FeedItem;
 import de.danoeh.antennapod.model.feed.FeedMedia;
+import de.danoeh.antennapod.net.download.service.adskip.AdSkipWorker;
 import de.danoeh.antennapod.net.download.serviceinterface.DownloadServiceInterface;
 import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import de.danoeh.antennapod.ui.episodeslist.EpisodeItemViewHolder;
@@ -75,10 +77,18 @@ public final class AdSkipQueueViewBinder {
         if (downloadingSource) {
             status = AdSkipQueueStatus.sourceProgress();
         }
+        boolean activeUpload = media != null && status != null && status.isUploading()
+                && AdSkipWorker.isUploading(media.getId());
+        if (status != null && status.isUploading() && !activeUpload) {
+            status = AdSkipQueueStatus.queued();
+        }
         if (status == null) {
             return;
         }
-        String label = status.label(context);
+        int uploadPercent = activeUpload ? AdSkipWorker.uploadPercent(media.getId()) : -1;
+        String label = uploadPercent >= 0
+                ? context.getString(R.string.ad_skip_indicator_upload_progress, uploadPercent)
+                : status.label(context);
         holder.adSkipStatusIcon.setImageResource(status.iconResource());
         holder.adSkipStatusIcon.setContentDescription(label);
         holder.adSkipStatusText.setText(label);
@@ -90,6 +100,9 @@ public final class AdSkipQueueViewBinder {
                 if (progress >= 0) {
                     holder.adSkipStageProgress.setProgressCompat(Math.min(progress, 100), false);
                 }
+            } else if (uploadPercent >= 0) {
+                holder.adSkipStageProgress.setIndeterminate(false);
+                holder.adSkipStageProgress.setProgressCompat(uploadPercent, false);
             } else {
                 holder.adSkipStageProgress.setIndeterminate(true);
             }
