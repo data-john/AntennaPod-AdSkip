@@ -22,16 +22,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -46,8 +46,11 @@ jobs:
             echo "Missing ADSKIP_DEBUG_KEYSTORE_BASE64 secret" >&2
             exit 1
           fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$ADSKIP_DEBUG_KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
+          ANDROID_HOME_DIR="${RUNNER_TEMP}/android-user-home"
+          mkdir -p "$ANDROID_HOME_DIR" "$HOME/.android"
+          printf '%s' "$ADSKIP_DEBUG_KEYSTORE_BASE64" | base64 -d > "$ANDROID_HOME_DIR/debug.keystore"
+          cp "$ANDROID_HOME_DIR/debug.keystore" "$HOME/.android/debug.keystore"
+          echo "ANDROID_USER_HOME=$ANDROID_HOME_DIR" >> "$GITHUB_ENV"
 
       - name: Configure parallel build
         run: echo "org.gradle.parallel=true" >> local.properties
