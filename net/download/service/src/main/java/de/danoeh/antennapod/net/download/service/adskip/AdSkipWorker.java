@@ -98,6 +98,10 @@ public class AdSkipWorker extends Worker {
         long finalDelay = Long.MIN_VALUE;
         boolean scheduleFollowUp = false;
         try {
+            if (getTags().contains(AdSkipCoordinator.PERIODIC_WORK_NAME)
+                    && AdSkipPreferences.isEnabled(getApplicationContext())) {
+                store.resetBackoffForRetry(STOP_RETRY_COOLDOWN_MS);
+            }
             finalDelay = runWorkLoop();
             if (finalDelay == Long.MIN_VALUE) {
                 return Result.retry();

@@ -20,6 +20,7 @@ import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.NetworkType;
 import androidx.work.OneTimeWorkRequest;
+import androidx.work.OutOfQuotaPolicy;
 import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkInfo;
 import androidx.work.WorkManager;
@@ -141,8 +142,17 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
         long clamped = Math.max(0, Math.min(MAX_DELAY_SECONDS, effectiveDelay));
         try {
             WorkManager manager = WorkManager.getInstance(context);
+            boolean workRunning = false;
+            for (WorkInfo info : manager.getWorkInfosForUniqueWork(WORK_NAME).get()) {
+                if (info.getState() == WorkInfo.State.RUNNING) {
+                    workRunning = true;
+                    break;
+                }
+            }
+            ExistingWorkPolicy policy = workRunning
+                    ? ExistingWorkPolicy.APPEND_OR_REPLACE : ExistingWorkPolicy.REPLACE;
             OneTimeWorkRequest work = buildWorkRequest(clamped);
-            manager.enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, work).getResult().get();
+            manager.enqueueUniqueWork(WORK_NAME, policy, work).getResult().get();
             synchronized (SCHEDULE_LOCK) {
                 scheduledRunAtMs = System.currentTimeMillis() + clamped * 1000L;
             }
@@ -226,6 +236,8 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS);
         if (delaySeconds > 0) {
             builder.setInitialDelay(delaySeconds, TimeUnit.SECONDS);
+        } else {
+            builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST);
         }
         return builder.build();
     }
@@ -239,9 +251,10 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
                             .setRequiredNetworkType(NetworkType.CONNECTED).build();
                     PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(
                             AdSkipWorker.class, 15, TimeUnit.MINUTES)
+                            .addTag(PERIODIC_WORK_NAME)
                             .setConstraints(constraints).build();
                     manager.enqueueUniquePeriodicWork(PERIODIC_WORK_NAME,
-                            ExistingPeriodicWorkPolicy.KEEP, request).getResult().get();
+                            ExistingPeriodicWorkPolicy.UPDATE, request).getResult().get();
                 } else {
                     manager.cancelUniqueWork(PERIODIC_WORK_NAME).getResult().get();
                 }
@@ -412,12 +425,16 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
 
     @Subscribe
     public void onMediaChanged(FeedItemEvent event) {
+        boolean downloaded = false;
         for (FeedItem item : event.items) {
             if (item.getMedia() != null) {
+                if (item.getMedia().localFileAvailable()) {
+                    downloaded = true;
+                }
                 EventBus.getDefault().post(new AdSkipEvent(item.getMedia().getId()));
             }
         }
-        schedule(context, 0, new long[0], false);
+        schedule(context, 0, new long[0], downloaded);
     }
 
     @Override

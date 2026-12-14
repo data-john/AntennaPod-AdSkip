@@ -5,7 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
+import de.danoeh.antennapod.net.download.service.adskip.AdSkipCoordinator;
 import de.danoeh.antennapod.net.download.serviceinterface.AutoDownloadManager;
+import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import de.danoeh.antennapod.storage.preferences.UserPreferences;
 import de.danoeh.antennapod.net.download.serviceinterface.DownloadServiceInterface;
 
@@ -31,6 +33,9 @@ public class PowerConnectionReceiver extends BroadcastReceiver {
             // autodownloadUndownloadedItems will make sure we're on the right wifi networks,
             // etc... so we don't have to worry about it.
             AutoDownloadManager.getInstance().autodownloadUndownloadedItems(context);
+            if (AdSkipPreferences.isEnabled(context)) {
+                AdSkipCoordinator.scheduleNow(context);
+            }
         } else {
             // if we're not supposed to be auto-downloading when we're not charging, stop it
             if (!UserPreferences.isEnableAutodownloadOnBattery()) {

@@ -8,8 +8,10 @@ import android.text.TextUtils;
 import android.util.Log;
 
 import de.danoeh.antennapod.net.common.NetworkUtils;
+import de.danoeh.antennapod.net.download.service.adskip.AdSkipCoordinator;
 import de.danoeh.antennapod.net.download.serviceinterface.AutoDownloadManager;
 import de.danoeh.antennapod.net.download.serviceinterface.DownloadServiceInterface;
+import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 
 public class ConnectivityActionReceiver extends BroadcastReceiver {
     private static final String TAG = "ConnectivityActionRecvr";
@@ -28,6 +30,9 @@ public class ConnectivityActionReceiver extends BroadcastReceiver {
                     Log.i(TAG, "Device is no longer connected to Wi-Fi. Cancelling ongoing downloads");
                     DownloadServiceInterface.get().cancelAll(context);
                 }
+            }
+            if (NetworkUtils.networkAvailable() && AdSkipPreferences.isEnabled(context)) {
+                AdSkipCoordinator.scheduleNow(context);
             }
         }
     }

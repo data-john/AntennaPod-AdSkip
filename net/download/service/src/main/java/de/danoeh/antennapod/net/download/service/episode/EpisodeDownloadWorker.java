@@ -19,11 +19,13 @@ import androidx.work.WorkerParameters;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import de.danoeh.antennapod.net.download.service.R;
+import de.danoeh.antennapod.net.download.service.adskip.AdSkipCoordinator;
 import de.danoeh.antennapod.net.download.service.feed.remote.DefaultDownloaderFactory;
 import de.danoeh.antennapod.net.download.service.feed.remote.Downloader;
 import de.danoeh.antennapod.net.download.serviceinterface.DownloadRequestCreator;
 import de.danoeh.antennapod.storage.database.DBReader;
 import de.danoeh.antennapod.storage.database.DBWriter;
+import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import de.danoeh.antennapod.event.MessageEvent;
 import de.danoeh.antennapod.model.download.DownloadError;
 import de.danoeh.antennapod.model.download.DownloadResult;
@@ -115,6 +117,9 @@ public class EpisodeDownloadWorker extends Worker {
                         .getSystemService(Context.NOTIFICATION_SERVICE);
                 nm.cancel(R.id.notification_downloading);
             }
+        }
+        if (result.equals(Result.success()) && AdSkipPreferences.isEnabled(getApplicationContext())) {
+            AdSkipCoordinator.scheduleNow(getApplicationContext());
         }
         Log.d(TAG, "Worker for " + media.getDownloadUrl() + " returned.");
         return result;
