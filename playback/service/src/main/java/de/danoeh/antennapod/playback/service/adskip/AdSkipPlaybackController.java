@@ -55,8 +55,38 @@ public final class AdSkipPlaybackController {
     }
 
     public void setMedia(@Nullable FeedMedia media) {
+        if (media == null) {
+            currentMedia = null;
+            clear();
+            return;
+        }
+        String currentSig = AdSkipStore.signature(media);
+        if (currentMedia != null && currentMedia.getId() == media.getId()
+                && (ranges != null || loader != null)
+                && signature != null && !currentSig.isEmpty() && signature.equals(currentSig)
+                && AdSkipPreferences.isEnabled(context)) {
+            currentMedia = media;
+            updateTimer();
+            check(false);
+            return;
+        }
         currentMedia = media;
         refresh();
+    }
+
+    public void onMediaItemTransition(@Nullable MediaItem mediaItem) {
+        if (mediaItem == null || currentMedia == null
+                || !String.valueOf(currentMedia.getId()).equals(mediaItem.mediaId)) {
+            currentMedia = null;
+            clear();
+            return;
+        }
+        if (ranges == null && loader == null) {
+            refresh();
+            return;
+        }
+        updateTimer();
+        check(false);
     }
 
     public void onPositionDiscontinuity(long newPositionMs) {
@@ -126,6 +156,7 @@ public final class AdSkipPlaybackController {
         if (path == null || currentSig.isEmpty()) {
             return;
         }
+        signature = currentSig;
         long mediaId = currentMedia.getId();
         long activeGeneration = generation;
         fileObserver = createFileObserver(path, activeGeneration);
@@ -140,8 +171,11 @@ public final class AdSkipPlaybackController {
 
     private void applyLoadedRanges(long activeGeneration, long mediaId, String currentSig,
             @Nullable AdSkipRanges loaded) {
-        if (activeGeneration != generation || currentMedia == null
-                || currentMedia.getId() != mediaId || player.getCurrentMediaItem() == null
+        if (activeGeneration != generation) {
+            return;
+        }
+        loader = null;
+        if (currentMedia == null || currentMedia.getId() != mediaId || player.getCurrentMediaItem() == null
                 || !String.valueOf(mediaId).equals(player.getCurrentMediaItem().mediaId)) {
             return;
         }

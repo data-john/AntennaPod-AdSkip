@@ -392,6 +392,9 @@ public class Media3PlaybackService extends MediaLibraryService {
                     || playbackState == Player.STATE_ENDED) {
                 saveCurrentPosition();
             }
+            if (playbackState == Player.STATE_READY && adSkipController != null) {
+                adSkipController.onIsPlayingChanged();
+            }
             if (playbackState == Player.STATE_ENDED && currentPlayable != null) {
                 handlePlaybackEnded();
             }
@@ -474,7 +477,7 @@ public class Media3PlaybackService extends MediaLibraryService {
         @Override
         public void onMediaItemTransition(@Nullable MediaItem mediaItem, int reason) {
             if (adSkipController != null) {
-                adSkipController.clear();
+                adSkipController.onMediaItemTransition(mediaItem);
             }
             if (chapterArtworkDisposable != null) {
                 chapterArtworkDisposable.dispose();

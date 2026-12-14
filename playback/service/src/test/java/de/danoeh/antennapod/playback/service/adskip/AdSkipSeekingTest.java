@@ -134,4 +134,19 @@ public class AdSkipSeekingTest {
             file.delete();
         }
     }
+
+    @Test
+    public void sameMediaItemTransitionPreservesRangesAndDifferentTransitionClears() {
+        when(player.isPlaying()).thenReturn(false);
+        MediaItem sameItem = new MediaItem.Builder()
+                .setMediaId("5").setUri("/local/audio.mp3").build();
+        controller.onMediaItemTransition(sameItem);
+        assertTrue(controller.skipManually());
+        verify(player).seekTo(2000L);
+
+        MediaItem otherItem = new MediaItem.Builder()
+                .setMediaId("6").setUri("/local/other.mp3").build();
+        controller.onMediaItemTransition(otherItem);
+        assertFalse(controller.skipManually());
+    }
 }
