@@ -10,7 +10,11 @@ import de.danoeh.antennapod.event.adskip.AdSkipPlaybackEvent;
 import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.playback.service.PlaybackController;
 import de.danoeh.antennapod.playback.service.internal.MediaLibrarySessionCallback;
+import de.danoeh.antennapod.storage.database.adskip.AdSkipStore;
+import de.danoeh.antennapod.storage.preferences.AdSkipPreferences;
 import org.greenrobot.eventbus.EventBus;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class AdSkipPlayerMenu {
     private AdSkipPlayerMenu() {
@@ -45,5 +49,50 @@ public final class AdSkipPlayerMenu {
             return true;
         }
         return false;
+    }
+
+    @Nullable
+    public static float[] loadSkipSegments(Context context, @Nullable FeedMedia media) {
+        if (media == null || !AdSkipPreferences.isEnabled(context)) {
+            return null;
+        }
+        String signature = AdSkipStore.signature(media);
+        if (signature.isEmpty()) {
+            return null;
+        }
+        try {
+            JSONObject record = new AdSkipStore(context).read(media.getId());
+            if (record == null || !record.has("result") || !signature.equals(record.optString("signature"))) {
+                return null;
+            }
+            JSONObject result = record.getJSONObject("result");
+            long durationMs = result.optLong("duration_ms", 0);
+            JSONArray ranges = result.optJSONArray("ranges");
+            if (durationMs <= 0 || ranges == null || ranges.length() == 0) {
+                return null;
+            }
+            float[] segments = new float[ranges.length() * 2];
+            int count = 0;
+            for (int i = 0; i < ranges.length(); i++) {
+                JSONObject range = ranges.getJSONObject(i);
+                long startMs = range.optLong("start_ms", -1);
+                long endMs = range.optLong("end_ms", -1);
+                if (startMs >= 0 && endMs > startMs) {
+                    segments[count++] = startMs / (float) durationMs;
+                    segments[count++] = Math.min(endMs, durationMs) / (float) durationMs;
+                }
+            }
+            if (count == 0) {
+                return null;
+            }
+            if (count == segments.length) {
+                return segments;
+            }
+            float[] trimmed = new float[count];
+            System.arraycopy(segments, 0, trimmed, 0, count);
+            return trimmed;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 }

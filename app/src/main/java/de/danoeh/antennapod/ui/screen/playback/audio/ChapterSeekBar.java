@@ -19,9 +19,11 @@ public class ChapterSeekBar extends androidx.appcompat.widget.AppCompatSeekBar {
     private float progressPrimary;
     private float progressSecondary;
     private float[] dividerPos;
+    private float[] adSkipRanges;
     private boolean isHighlighted = false;
     private final Paint paintBackground = new Paint();
     private final Paint paintProgressPrimary = new Paint();
+    private final Paint paintAdSkip = new Paint();
 
     public ChapterSeekBar(Context context) {
         super(context);
@@ -46,6 +48,13 @@ public class ChapterSeekBar extends androidx.appcompat.widget.AppCompatSeekBar {
         paintBackground.setColor(ThemeUtils.getColorFromAttr(getContext(), R.attr.colorSurfaceVariant));
         paintBackground.setAlpha(128);
         paintProgressPrimary.setColor(ThemeUtils.getColorFromAttr(getContext(), R.attr.colorPrimary));
+        paintAdSkip.setColor(ThemeUtils.getColorFromAttr(getContext(), R.attr.colorOnSurface));
+        paintAdSkip.setAlpha(230);
+    }
+
+    public void setAdSkipRanges(final float[] adSkipRanges) {
+        this.adSkipRanges = adSkipRanges;
+        invalidate();
     }
 
     /**
@@ -89,7 +98,28 @@ public class ChapterSeekBar extends androidx.appcompat.widget.AppCompatSeekBar {
         } else {
             drawProgressChapters(canvas);
         }
+        drawAdSkipRanges(canvas);
         drawThumb(canvas);
+    }
+
+    private void drawAdSkipRanges(Canvas canvas) {
+        if (adSkipRanges == null || adSkipRanges.length < 2 || width <= 0) {
+            return;
+        }
+        final int saveCount = canvas.save();
+        canvas.translate(getPaddingLeft(), getPaddingTop());
+        float minWidth = density * 2.0f;
+        for (int i = 0; i + 1 < adSkipRanges.length; i += 2) {
+            float start = Math.max(0f, Math.min(1f, adSkipRanges[i]));
+            float end = Math.max(start, Math.min(1f, adSkipRanges[i + 1]));
+            if (end <= start) {
+                continue;
+            }
+            float left = start * width;
+            float right = Math.min(width, Math.max(end * width, left + minWidth));
+            canvas.drawRect(left, top, right, bottom, paintAdSkip);
+        }
+        canvas.restoreToCount(saveCount);
     }
 
     private void drawProgress(Canvas canvas) {

@@ -1,5 +1,6 @@
 package de.danoeh.antennapod.ui.screen.playback.audio;
 
+import android.content.Context;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -50,6 +51,7 @@ import java.util.Collections;
 import java.util.List;
 
 import de.danoeh.antennapod.R;
+import de.danoeh.antennapod.event.adskip.AdSkipEvent;
 import de.danoeh.antennapod.event.adskip.AdSkipPlaybackEvent;
 import de.danoeh.antennapod.ui.adskip.AdSkipPlayerMenu;
 import de.danoeh.antennapod.activity.MainActivity;
@@ -103,6 +105,7 @@ public class AudioPlayerFragment extends Fragment implements
 
     private FeedMedia currentMedia;
     private Disposable disposable;
+    private Disposable adSkipDisposable;
     private boolean showTimeLeft;
     private boolean seekedToChapterStart = false;
     private int currentChapterIndex = -1;
@@ -311,6 +314,7 @@ public class AudioPlayerFragment extends Fragment implements
         updatePosition(new PlaybackPositionEvent(currentMedia.getPosition(), currentMedia.getDuration()));
         updatePlaybackSpeedButton(new SpeedChangedEvent(PlaybackSpeedUtils.getCurrentPlaybackSpeed(currentMedia)));
         setChapterDividers();
+        loadAdSkipRanges();
         setupOptionsMenu();
         boolean isPlaying = PlaybackServiceInterface.isPlaying
                 && PlaybackPreferences.getCurrentPlayerStatus() == PlaybackPreferences.PLAYER_STATUS_PLAYING;
@@ -349,6 +353,9 @@ public class AudioPlayerFragment extends Fragment implements
         EventBus.getDefault().unregister(this);
         if (disposable != null) {
             disposable.dispose();
+        }
+        if (adSkipDisposable != null) {
+            adSkipDisposable.dispose();
         }
     }
 
@@ -523,6 +530,41 @@ public class AudioPlayerFragment extends Fragment implements
         if (toolbar != null) {
             AdSkipPlayerMenu.onPlaybackEvent(toolbar.getMenu(), currentMedia, event);
         }
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onAdSkipEvent(AdSkipEvent event) {
+        if (currentMedia != null && (event.mediaId == -1 || event.mediaId == currentMedia.getId())) {
+            loadAdSkipRanges();
+        }
+    }
+
+    private void loadAdSkipRanges() {
+        if (adSkipDisposable != null) {
+            adSkipDisposable.dispose();
+            adSkipDisposable = null;
+        }
+        if (sbPosition == null) {
+            return;
+        }
+        if (currentMedia == null || getContext() == null) {
+            sbPosition.setAdSkipRanges(null);
+            return;
+        }
+        FeedMedia media = currentMedia;
+        Context appContext = requireContext().getApplicationContext();
+        adSkipDisposable = Maybe.fromCallable(() -> AdSkipPlayerMenu.loadSkipSegments(appContext, media))
+                .subscribeOn(Schedulers.io())
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe(segments -> {
+                    if (sbPosition != null && currentMedia != null && currentMedia.getId() == media.getId()) {
+                        sbPosition.setAdSkipRanges(segments);
+                    }
+                }, error -> Log.e(TAG, Log.getStackTraceString(error)), () -> {
+                    if (sbPosition != null && currentMedia != null && currentMedia.getId() == media.getId()) {
+                        sbPosition.setAdSkipRanges(null);
+                    }
+                });
     }
 
     private void openFeed(Feed feed) {
