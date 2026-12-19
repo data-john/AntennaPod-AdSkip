@@ -205,3 +205,25 @@ The saved degraded-fallback result for media 3516 was bound to the same local 15
 On SM-A266B / Android 16, the playback service loaded the matching record and logged all skip gates true at 90,000 ms: current media ID matched, the local file was present, playback was not casting, and the player URI matched the local file. It selected the expected 253,760 ms target. In the first range, the player overflow menu showed **Skip ad**; using it while paused moved the displayed position to 00:04:13. With Auto-skip enabled, briefly resuming from 00:01:30 moved playback past the target to 00:04:16, then playback was paused. The menu is intentionally hidden outside a detected range. This confirms current manual and automatic consumer behavior; it does not prove that ranges were loaded in the earlier listening session or independently validate detector accuracy.
 
 The latest clean rebuild used source `e375f6158`. `./gradlew :app:assembleDebug` and the mandated install/start command both succeeded. The local APK and independently pulled installed base APK match at SHA-256 `913e43fc24e9028b84e8188c4cba6f1067a0eed94001ce650e5c10c255d7092c`; signing matches the existing Debug certificate. Temporary diagnostic logging used to capture the playback gates was removed before this final build. No playback source change was needed. APK and sanitized details are retained in `artifacts/ad-skip/phone/final-mvp/antennapod-adskip-mvp-play-debug-20261012.apk`, `episode-577-playback-verification.json` and `episode-577-playback-diagnostics.log`. Bluetooth and other outstanding physical checks remain accepted by owner assumption, not represented as executed.
+
+
+## Background follow-up wakeup and overdue scheduling fix — 19 December 2026
+
+Investigation of why the next queued episode waited until opening the Queue screen identified four interacting issues in `AdSkipCoordinator` and `AdSkipWorker`:
+
+1. Delayed follow-up polls and download waits (`delaySeconds > 0`) could only be scheduled as non-expedited WorkManager `OneTimeWorkRequest` jobs, which Android's cached-app freezer, Doze, and JobScheduler routinely defer while the app is backgrounded until the user re-opens AntennaPod (which opens onto the Queue screen).
+2. In `AdSkipCoordinator`, `desiredRunAtMs + 2000L >= scheduledRunAtMs` remained true whenever a pending `ENQUEUED` job had already passed its `scheduledRunAtMs` (deferred by JobScheduler or left in `Result.retry()` backoff), silently discarding subsequent `scheduleNow()` calls from download completion, feed refresh, connectivity, and queue updates.
+3. Network recovery (`onNetworkStateChanged`), foreground resume backoff resets (`onActivityStarted`), and keep-sorted/reordered queue updates (`QueueEvent.SORTED` / `QueueEvent.MOVED`) scheduled non-urgently and were skipped whenever a delayed job was already `ENQUEUED`.
+4. A non-periodic worker skipped on `WORK_LOCK` contention did not request a follow-up reschedule, and starting a worker did not clear stale `scheduledRunAtMs` state.
+
+Fix summary:
+
+- Added `AdSkipWakeupReceiver` (non-exported `BroadcastReceiver` using `goAsync()`) and paired delayed `AdSkipCoordinator` follow-up scheduling with an idle-capable `AlarmManager.setAndAllowWhileIdle(ELAPSED_REALTIME_WAKEUP, ...)` wakeup that replaces the deferred delayed work with an expedited `OneTimeWorkRequest`, while cancelling the alarm on worker start or when no follow-up work remains.
+- Tracked `scheduledExpedited` alongside `scheduledRunAtMs` in `AdSkipCoordinator`, cleared both in `onWorkerStarted()`, and replaced overdue or non-expedited pending work whenever urgent or past-due scheduling occurs (while keeping short-window coalescing for freshly enqueued expedited work).
+- Treated network recovery, foreground backoff resets, and `QueueEvent.SORTED` / `QueueEvent.MOVED` (without clearing download suppression) as urgent scheduling triggers, and requested a follow-up when a non-periodic worker skips on `WORK_LOCK`.
+
+Verification:
+
+- `./gradlew :app:assembleDebug` succeeded (1,232 tasks, zero errors).
+- `./gradlew --console=plain :net:download:service:test :net:download:service:checkstyle :net:download:service:lintPlayDebug` succeeded across all variants (FreeDebug, FreeRelease, PlayDebug, PlayRelease), including new `AdSkipCoordinatorTest` regressions covering wakeup alarm scheduling/cancellation, overdue work replacement, and keep-sorted queue preemption.
+- No USB ADB device was attached at verification time; deployment is published by pushing to `origin/codex/ad-skip-m0-m1`, which triggers `.github/workflows/adskip-release.yml` to build, verify the debug signing certificate, and publish the GitHub Release APK.

@@ -93,8 +93,12 @@ public class AdSkipWorker extends Worker {
     public Result doWork() {
         if (!WORK_LOCK.tryLock()) {
             Log.i(TAG, "doWork: another worker instance is active, skipping");
+            if (!getTags().contains(AdSkipCoordinator.PERIODIC_WORK_NAME)) {
+                AdSkipCoordinator.requestFollowUp();
+            }
             return Result.success();
         }
+        AdSkipCoordinator.onWorkerStarted(getApplicationContext());
         long finalDelay = Long.MIN_VALUE;
         boolean scheduleFollowUp = false;
         try {

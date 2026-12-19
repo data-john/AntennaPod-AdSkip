@@ -1,8 +1,11 @@
 package de.danoeh.antennapod.net.download.service.adskip;
 
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.Application;
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -10,6 +13,7 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -49,6 +53,8 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
     private static final long MAX_DELAY_SECONDS = 3600L;
     private static final long STOP_UPLOAD_DEBOUNCE_SECONDS = 8L;
     private static final long BACKOFF_RESET_MIN_AGE_MS = 30_000L;
+    private static final long EXPEDITED_COALESCE_WINDOW_MS = 5000L;
+    private static final int WAKEUP_REQUEST_CODE = 0;
     private static final ScheduledExecutorService SCHEDULER = Executors.newSingleThreadScheduledExecutor();
     private static final Object SCHEDULE_LOCK = new Object();
 
@@ -56,6 +62,7 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
     private static boolean pendingReschedule;
     private static long pendingRescheduleDelaySeconds = Long.MAX_VALUE;
     private static long scheduledRunAtMs;
+    private static boolean scheduledExpedited;
 
     private final Context context;
     private final SharedPreferences preferences;
@@ -87,6 +94,25 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
 
     public static void scheduleNow(Context context) {
         schedule(context, 0, new long[0]);
+    }
+
+    static void scheduleNow(Context context, @Nullable Runnable onComplete) {
+        schedule(context, 0, new long[0], true, onComplete);
+    }
+
+    static void onWorkerStarted(Context context) {
+        synchronized (SCHEDULE_LOCK) {
+            scheduledRunAtMs = 0;
+            scheduledExpedited = false;
+        }
+        cancelWakeupAlarm(context.getApplicationContext());
+    }
+
+    static void requestFollowUp() {
+        synchronized (SCHEDULE_LOCK) {
+            pendingReschedule = true;
+            pendingRescheduleDelaySeconds = 0;
+        }
     }
 
     public static void scheduleNow(Context context, long priorityMediaId) {
@@ -136,8 +162,12 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
             }
             if (effectiveDelay < 0) {
                 scheduledRunAtMs = 0;
-                return;
+                scheduledExpedited = false;
             }
+        }
+        if (effectiveDelay < 0) {
+            cancelWakeupAlarm(context.getApplicationContext());
+            return;
         }
         long clamped = Math.max(0, Math.min(MAX_DELAY_SECONDS, effectiveDelay));
         try {
@@ -155,6 +185,12 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
             manager.enqueueUniqueWork(WORK_NAME, policy, work).getResult().get();
             synchronized (SCHEDULE_LOCK) {
                 scheduledRunAtMs = System.currentTimeMillis() + clamped * 1000L;
+                scheduledExpedited = clamped == 0;
+            }
+            if (clamped > 0) {
+                scheduleWakeupAlarm(context.getApplicationContext(), clamped);
+            } else {
+                cancelWakeupAlarm(context.getApplicationContext());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -164,68 +200,121 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
     }
 
     private static void schedule(Context context, long delaySeconds, long[] resume) {
-        schedule(context, delaySeconds, resume, true);
+        schedule(context, delaySeconds, resume, true, null);
     }
 
     private static void schedule(Context context, long delaySeconds, long[] resume, boolean urgent) {
+        schedule(context, delaySeconds, resume, urgent, null);
+    }
+
+    private static void schedule(Context context, long delaySeconds, long[] resume, boolean urgent,
+            @Nullable Runnable onComplete) {
         Context appContext = context.getApplicationContext();
         long clamped = Math.max(0, Math.min(MAX_DELAY_SECONDS, delaySeconds));
-        SCHEDULER.execute(() -> {
-            try {
-                if (resume.length > 0) {
-                    AdSkipStore store = new AdSkipStore(appContext);
-                    for (long id : resume) {
-                        JSONObject record = store.read(id);
-                        if (record != null && !record.optBoolean("user_cancelled")
-                                && record.optBoolean("download_suppressed")) {
-                            store.request(id, false);
-                        }
+        SCHEDULER.execute(() -> enqueueWork(appContext, clamped, resume, urgent, onComplete));
+    }
+
+    private static void enqueueWork(Context appContext, long clamped, long[] resume, boolean urgent,
+            @Nullable Runnable onComplete) {
+        try {
+            if (resume.length > 0) {
+                AdSkipStore store = new AdSkipStore(appContext);
+                for (long id : resume) {
+                    JSONObject record = store.read(id);
+                    if (record != null && !record.optBoolean("user_cancelled")
+                            && record.optBoolean("download_suppressed")) {
+                        store.request(id, false);
                     }
                 }
-                WorkManager manager = WorkManager.getInstance(appContext);
-                List<WorkInfo> existing = manager.getWorkInfosForUniqueWork(WORK_NAME).get();
-                boolean running = false;
-                boolean pending = false;
-                for (WorkInfo info : existing) {
-                    if (info.getState() == WorkInfo.State.RUNNING) {
-                        running = true;
-                    } else if (info.getState() == WorkInfo.State.ENQUEUED
-                            || info.getState() == WorkInfo.State.BLOCKED) {
-                        pending = true;
-                    }
+            }
+            WorkManager manager = WorkManager.getInstance(appContext);
+            List<WorkInfo> existing = manager.getWorkInfosForUniqueWork(WORK_NAME).get();
+            boolean running = false;
+            boolean pending = false;
+            for (WorkInfo info : existing) {
+                if (info.getState() == WorkInfo.State.RUNNING) {
+                    running = true;
+                } else if (info.getState() == WorkInfo.State.ENQUEUED
+                        || info.getState() == WorkInfo.State.BLOCKED) {
+                    pending = true;
                 }
-                if (running || AdSkipWorker.isRunning()) {
-                    synchronized (SCHEDULE_LOCK) {
-                        pendingReschedule = true;
-                        pendingRescheduleDelaySeconds = Math.min(pendingRescheduleDelaySeconds, clamped);
-                    }
-                    return;
-                }
-                long desiredRunAtMs = System.currentTimeMillis() + clamped * 1000L;
+            }
+            if (running || AdSkipWorker.isRunning()) {
                 synchronized (SCHEDULE_LOCK) {
-                    if (pending && (!urgent || (scheduledRunAtMs > 0 && desiredRunAtMs + 2000L >= scheduledRunAtMs))) {
+                    pendingReschedule = true;
+                    pendingRescheduleDelaySeconds = Math.min(pendingRescheduleDelaySeconds, clamped);
+                }
+                return;
+            }
+            long now = System.currentTimeMillis();
+            long desiredRunAtMs = now + clamped * 1000L;
+            synchronized (SCHEDULE_LOCK) {
+                if (pending) {
+                    boolean recentlyScheduledExpedited = scheduledExpedited
+                            && scheduledRunAtMs > 0
+                            && now - scheduledRunAtMs < EXPEDITED_COALESCE_WINDOW_MS;
+                    boolean futureScheduledSoonEnough = scheduledRunAtMs > now
+                            && desiredRunAtMs + 2000L >= scheduledRunAtMs;
+                    boolean futureDelayedNotUrgent = !urgent && scheduledRunAtMs > now;
+                    if (recentlyScheduledExpedited
+                            || (clamped > 0 && futureScheduledSoonEnough)
+                            || futureDelayedNotUrgent) {
                         return;
                     }
                 }
-                if (AdSkipWorker.isRunning()) {
-                    synchronized (SCHEDULE_LOCK) {
-                        pendingReschedule = true;
-                        pendingRescheduleDelaySeconds = Math.min(pendingRescheduleDelaySeconds, clamped);
-                    }
-                    return;
-                }
-                ExistingWorkPolicy policy = pending ? ExistingWorkPolicy.REPLACE : ExistingWorkPolicy.KEEP;
-                OneTimeWorkRequest work = buildWorkRequest(clamped);
-                manager.enqueueUniqueWork(WORK_NAME, policy, work).getResult().get();
-                synchronized (SCHEDULE_LOCK) {
-                    scheduledRunAtMs = desiredRunAtMs;
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (Exception e) {
-                Log.w(TAG, "Unable to schedule background work", e);
             }
-        });
+            if (AdSkipWorker.isRunning()) {
+                synchronized (SCHEDULE_LOCK) {
+                    pendingReschedule = true;
+                    pendingRescheduleDelaySeconds = Math.min(pendingRescheduleDelaySeconds, clamped);
+                }
+                return;
+            }
+            ExistingWorkPolicy policy = pending ? ExistingWorkPolicy.REPLACE : ExistingWorkPolicy.KEEP;
+            OneTimeWorkRequest work = buildWorkRequest(clamped);
+            manager.enqueueUniqueWork(WORK_NAME, policy, work).getResult().get();
+            synchronized (SCHEDULE_LOCK) {
+                scheduledRunAtMs = desiredRunAtMs;
+                scheduledExpedited = clamped == 0;
+            }
+            if (clamped > 0) {
+                scheduleWakeupAlarm(appContext, clamped);
+            } else {
+                cancelWakeupAlarm(appContext);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to schedule background work", e);
+        } finally {
+            if (onComplete != null) {
+                onComplete.run();
+            }
+        }
+    }
+
+    private static PendingIntent wakeupPendingIntent(Context context) {
+        Intent intent = new Intent(context, AdSkipWakeupReceiver.class);
+        return PendingIntent.getBroadcast(context, WAKEUP_REQUEST_CODE, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static void scheduleWakeupAlarm(Context context, long delaySeconds) {
+        AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager == null) {
+            return;
+        }
+        long triggerAtMs = SystemClock.elapsedRealtime() + (delaySeconds + 1L) * 1000L;
+        PendingIntent pendingIntent = wakeupPendingIntent(context);
+        alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtMs, pendingIntent);
+    }
+
+    private static void cancelWakeupAlarm(Context context) {
+        AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager == null) {
+            return;
+        }
+        alarmManager.cancel(wakeupPendingIntent(context));
     }
 
     private static OneTimeWorkRequest buildWorkRequest(long delaySeconds) {
@@ -316,8 +405,8 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
                 if (AdSkipPreferences.isEnabled(context) && !AdSkipWorker.isRunning()) {
                     new AdSkipStore(context).resetBackoffForRetry(BACKOFF_RESET_MIN_AGE_MS);
                 }
+                enqueueWork(context.getApplicationContext(), 0, new long[0], true, null);
             });
-            schedule(context, 0, new long[0], false);
         }
     }
 
@@ -357,11 +446,10 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
             public void onActivityStarted(@NonNull Activity activity) {
                 if (startedActivities++ == 0 && AdSkipPreferences.isEnabled(context)) {
                     SCHEDULER.execute(() -> {
-                        if (!AdSkipWorker.isRunning()) {
-                            new AdSkipStore(context).resetBackoffForRetry(BACKOFF_RESET_MIN_AGE_MS);
-                        }
+                        boolean reset = !AdSkipWorker.isRunning()
+                                && new AdSkipStore(context).resetBackoffForRetry(BACKOFF_RESET_MIN_AGE_MS);
+                        enqueueWork(context.getApplicationContext(), 0, new long[0], reset, null);
                     });
-                    schedule(context, 0, new long[0], false);
                 }
             }
 
@@ -416,6 +504,8 @@ public final class AdSkipCoordinator implements SharedPreferences.OnSharedPrefer
             resume[i] = ids.get(i);
         }
         boolean urgent = !additions.isEmpty()
+                || event.action == QueueEvent.Action.SORTED
+                || event.action == QueueEvent.Action.MOVED
                 || event.action == QueueEvent.Action.REMOVED
                 || event.action == QueueEvent.Action.IRREVERSIBLE_REMOVED
                 || event.action == QueueEvent.Action.DELETED_MEDIA

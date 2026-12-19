@@ -40,6 +40,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
@@ -541,7 +542,8 @@ public class AdSkipWorkerTest {
             assertTrue(store.read(20).optString("last_error").contains("stop reason"));
             assertFalse(store.read(20).has("job_id"));
             Mockito.verify(clients.constructed().get(0)).cancel();
-            coordinator.verifyNoInteractions();
+            coordinator.verify(() -> AdSkipCoordinator.onWorkerStarted(context));
+            coordinator.verify(() -> AdSkipCoordinator.scheduleFromWorker(any(), anyLong()), Mockito.never());
         }
     }
 

@@ -1,6 +1,8 @@
 package de.danoeh.antennapod.net.download.service.adskip;
 
+import android.app.AlarmManager;
 import android.content.Context;
+import android.content.Intent;
 import android.net.ConnectivityManager;
 import androidx.work.Configuration;
 import androidx.work.NetworkType;
@@ -22,12 +24,17 @@ import org.mockito.Mockito;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
@@ -39,7 +46,11 @@ public class AdSkipCoordinatorTest {
         Context context = RuntimeEnvironment.getApplication();
         ConnectivityManager connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
         shadowOf(connectivity).setActiveNetworkInfo(null);
-        WorkManager.initialize(context, new Configuration.Builder().build());
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(context, new Configuration.Builder().build());
+        }
+        WorkManager.getInstance(context).cancelUniqueWork("audio-ad-detect").getResult().get();
+        AdSkipCoordinator.onWorkerStarted(context);
         Constructor<AdSkipCoordinator> constructor = AdSkipCoordinator.class.getDeclaredConstructor(Context.class);
         constructor.setAccessible(true);
         AdSkipCoordinator coordinator = constructor.newInstance(context);
@@ -90,6 +101,82 @@ public class AdSkipCoordinatorTest {
         } finally {
             EventBus.getDefault().unregister(coordinator);
             EventBus.getDefault().unregister(collector);
+        }
+    }
+
+    @Test
+    public void delayedFollowUpSchedulesWakeupAndReplacesOverdueWork() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ConnectivityManager connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        shadowOf(connectivity).setActiveNetworkInfo(null);
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(context, new Configuration.Builder().build());
+        }
+        WorkManager manager = WorkManager.getInstance(context);
+        manager.cancelUniqueWork("audio-ad-detect").getResult().get();
+        AdSkipCoordinator.onWorkerStarted(context);
+        AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+
+        AdSkipCoordinator.scheduleFromWorker(context, 60);
+        List<WorkInfo> delayedWork = manager.getWorkInfosForUniqueWork("audio-ad-detect").get();
+        assertEquals(1, delayedWork.size());
+        UUID delayedId = delayedWork.get(0).getId();
+        assertNotNull(shadowOf(alarmManager).getNextScheduledAlarm());
+
+        Field scheduledRunAt = AdSkipCoordinator.class.getDeclaredField("scheduledRunAtMs");
+        scheduledRunAt.setAccessible(true);
+        scheduledRunAt.setLong(null, System.currentTimeMillis() - 10_000L);
+
+        new AdSkipWakeupReceiver().onReceive(context, new Intent(context, AdSkipWakeupReceiver.class));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> {
+            List<WorkInfo> current = manager.getWorkInfosForUniqueWork("audio-ad-detect").get();
+            return current.size() == 1 && !delayedId.equals(current.get(0).getId());
+        });
+        assertNull(shadowOf(alarmManager).getNextScheduledAlarm());
+
+        AdSkipCoordinator.scheduleFromWorker(context, 60);
+        assertNotNull(shadowOf(alarmManager).getNextScheduledAlarm());
+        AdSkipCoordinator.scheduleFromWorker(context, -1);
+        assertNull(shadowOf(alarmManager).getNextScheduledAlarm());
+    }
+
+    @Test
+    public void keepSortedQueueChangePreemptsDelayedWorkWithoutClearingSuppression() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ConnectivityManager connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        shadowOf(connectivity).setActiveNetworkInfo(null);
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(context, new Configuration.Builder().build());
+        }
+        WorkManager manager = WorkManager.getInstance(context);
+        manager.cancelUniqueWork("audio-ad-detect").getResult().get();
+        AdSkipCoordinator.onWorkerStarted(context);
+        Constructor<AdSkipCoordinator> constructor = AdSkipCoordinator.class.getDeclaredConstructor(Context.class);
+        constructor.setAccessible(true);
+        AdSkipCoordinator coordinator = constructor.newInstance(context);
+        try {
+            await().atMost(10, TimeUnit.SECONDS).until(() ->
+                    manager.getWorkInfosForUniqueWork("audio-ad-detect").get().size() == 1);
+            AdSkipCoordinator.scheduleFromWorker(context, 60);
+            UUID delayedId = manager.getWorkInfosForUniqueWork("audio-ad-detect").get().get(0).getId();
+            FeedItem item = Mockito.mock(FeedItem.class);
+            FeedMedia media = Mockito.mock(FeedMedia.class);
+            when(item.getMedia()).thenReturn(media);
+            when(media.getId()).thenReturn(30L);
+            AdSkipStore store = new AdSkipStore(context);
+            JSONObject record = store.create(media, "https://example.com", "config");
+            record.put("download_suppressed", true);
+            store.save(record, null);
+            coordinator.onQueueChanged(QueueEvent.sorted(List.of(item)));
+            await().atMost(10, TimeUnit.SECONDS).until(() -> {
+                List<WorkInfo> current = manager.getWorkInfosForUniqueWork("audio-ad-detect").get();
+                return current.size() == 1 && !delayedId.equals(current.get(0).getId());
+            });
+            assertNotEquals(delayedId, manager.getWorkInfosForUniqueWork("audio-ad-detect").get().get(0).getId());
+            assertTrue(store.read(30).getBoolean("download_suppressed"));
+            store.delete(30);
+        } finally {
+            EventBus.getDefault().unregister(coordinator);
         }
     }
 
